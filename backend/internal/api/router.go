@@ -198,6 +198,17 @@ func SetupRouter(webFS fs.FS) *gin.Engine {
 	// Serve Frontend (Embedded Web UI or SPA fallback)
 	if webFS != nil {
 		fileServer := http.FileServer(http.FS(webFS))
+		setStaticCacheHeaders := func(c *gin.Context, cleanPath string) {
+			if cleanPath == "" || cleanPath == "index.html" {
+				c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
+				c.Header("Pragma", "no-cache")
+				c.Header("Expires", "0")
+			} else if strings.HasPrefix(cleanPath, "assets/") {
+				c.Header("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				c.Header("Cache-Control", "no-cache")
+			}
+		}
 		r.NoRoute(func(c *gin.Context) {
 			path := c.Request.URL.Path
 			if strings.HasPrefix(path, "/api") {
@@ -214,6 +225,7 @@ func SetupRouter(webFS fs.FS) *gin.Engine {
 			f, err := webFS.Open(cleanPath)
 			if err == nil {
 				_ = f.Close()
+				setStaticCacheHeaders(c, cleanPath)
 				fileServer.ServeHTTP(c.Writer, c.Request)
 				return
 			}
@@ -222,6 +234,7 @@ func SetupRouter(webFS fs.FS) *gin.Engine {
 			indexFile, err := webFS.Open("index.html")
 			if err == nil {
 				_ = indexFile.Close()
+				setStaticCacheHeaders(c, "index.html")
 				c.Request.URL.Path = "/"
 				fileServer.ServeHTTP(c.Writer, c.Request)
 				return

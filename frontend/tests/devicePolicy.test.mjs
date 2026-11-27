@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { sections,categoryView,observation,latency,metric } from '../src/devicePolicy.js'
+import { sections,categoryView,observation,latency,metric,normalizeVersion,compareVersions,isAgentUpToDate } from '../src/devicePolicy.js'
 const now = Date.now()
 const base = { name:'Fixture',monitoring_mode:'icmp',monitoring_profile:'active',check_interval_seconds:15,status:'online',last_checked_at:new Date(now-1000).toISOString(),last_probe_latency_ms:1.25 }
 test('three categories are disjoint and all visible menus are Turkish',()=>{
@@ -23,4 +23,15 @@ test('missing or stale telemetry has no synthetic zeros',()=>{
  assert.equal(metric({...base,telemetry_fresh:false,latest_cpu:0},'latest_cpu'),'—')
  assert.equal(metric({...base,telemetry_fresh:true,latest_cpu:null},'latest_cpu'),'—')
  assert.equal(metric({...base,telemetry_fresh:true,latest_metric_at:new Date(now).toISOString(),latest_cpu:0},'latest_cpu'),'0 %')
+})
+test('agent version comparison accurately detects up-to-date vs outdated agents',()=>{
+ assert.equal(normalizeVersion(' v0.4.14 '), '0.4.14')
+ assert.equal(compareVersions('0.4.9', '0.4.14'), -1)
+ assert.equal(compareVersions('v0.4.14', '0.4.14'), 0)
+ assert.equal(compareVersions('0.5.0', '0.4.14'), 1)
+ assert.equal(isAgentUpToDate({ is_agent_installed: true, agent_version: '0.4.14' }, '0.4.14'), true)
+ assert.equal(isAgentUpToDate({ is_agent_installed: true, agent_version: 'v0.4.14' }, '0.4.14'), true)
+ assert.equal(isAgentUpToDate({ is_agent_installed: true, agent_version: '0.4.11' }, '0.4.14'), false)
+ assert.equal(isAgentUpToDate({ is_agent_installed: true, agent_version: 'unknown' }, '0.4.14'), false)
+ assert.equal(isAgentUpToDate({ is_agent_installed: false, agent_version: '0.4.14' }, '0.4.14'), false)
 })

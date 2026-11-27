@@ -5,7 +5,7 @@
       <div class="p-4 border-b border-[#232936] flex items-center justify-between">
         <div class="flex items-center gap-2">
           <span class="material-symbols-outlined text-emerald-400">verified_user</span>
-          <h3 class="text-sm font-semibold text-white">Ajan Dağıtımı (v{{ APP_VERSION }})</h3>
+          <h3 class="text-sm font-semibold text-white">Ajan Dağıtımı (v{{ displayVersion }})</h3>
         </div>
         <button @click="$emit('close')" class="text-txt-muted hover:text-white">
           <span class="material-symbols-outlined text-[20px]">close</span>
@@ -156,11 +156,18 @@
 <script setup>
 import { ref, computed, watch, onUnmounted } from 'vue'
 import { APP_VERSION } from '../version'
+import { normalizeVersion } from '../devicePolicy'
 import api from '../services/api'
 
 const props = defineProps({
-  isOpen: Boolean
+  isOpen: Boolean,
+  version: {
+    type: String,
+    default: ''
+  }
 })
+
+const displayVersion = computed(() => normalizeVersion(props.version) || normalizeVersion(APP_VERSION))
 
 defineEmits(['close'])
 

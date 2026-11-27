@@ -165,3 +165,102 @@ func TestAgentUpgradeStateTransitionsStopRetryLoop(t *testing.T) {
 		t.Fatalf("expected action=none on upgrade completion, got %s", resp.Action)
 	}
 }
+
+func TestVersionCachingAndSelectiveAgentUpgrade(t *testing.T) {
+	db, err := database.InitDB(filepath.Join(t.TempDir(), "fixture.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	_, _ = db.Exec(`INSERT OR REPLACE INTO system_settings(key, value) VALUES('agent_latest_version', '0.4.14')`)
+	_, err = db.Exec(`INSERT INTO devices(name,ip_address,device_type,monitoring_mode,is_agent_installed,agent_token,agent_version,agent_upgrade_status) VALUES('UpToDate','192.0.2.61','linux','server',1,'tok-uptodate-1','0.4.14','none')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`INSERT INTO devices(name,ip_address,device_type,monitoring_mode,is_agent_installed,agent_token,agent_version,agent_upgrade_status) VALUES('Outdated','192.0.2.62','windows','server',1,'tok-outdated-1','0.4.11','none')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const sess = "version-test-session"
+	sessionsMu.Lock()
+	activeSessions[sess] = sessionInfo{Username: "admin", Role: "admin", ExpiresAt: time.Now().Add(time.Hour)}
+	sessionsMu.Unlock()
+	defer func() { sessionsMu.Lock(); delete(activeSessions, sess); sessionsMu.Unlock() }()
+
+	router := SetupRouter(fstest.MapFS{
+		"index.html":             &fstest.MapFile{Data: []byte("<html>ok</html>")},
+		"assets/index-abc123.js": &fstest.MapFile{Data: []byte("console.log('ok')")},
+	})
+	doReq := func(method, path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, nil)
+		req.TLS = &tls.ConnectionState{}
+		req.Header.Set("Authorization", "Bearer "+sess)
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. index.html and SPA fallback must never be cached; hashed assets are immutable
+	if w := doReq("GET", "/"); !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+		t.Fatalf("expected no-store Cache-Control on /, got %q", w.Header().Get("Cache-Control"))
+	}
+	if w := doReq("GET", "/devices"); !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+		t.Fatalf("expected no-store Cache-Control on SPA fallback, got %q", w.Header().Get("Cache-Control"))
+	}
+	if w := doReq("GET", "/assets/index-abc123.js"); !strings.Contains(w.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("expected immutable Cache-Control on hashed asset, got %q", w.Header().Get("Cache-Control"))
+	}
+
+	// 2. Dashboard stats expose live server_version and latest_agent_version
+	wStats := doReq("GET", "/api/dashboard/stats")
+	if wStats.Code != http.StatusOK {
+		t.Fatalf("stats status=%d", wStats.Code)
+	}
+	var statsBody map[string]any
+	if err := json.Unmarshal(wStats.Body.Bytes(), &statsBody); err != nil {
+		t.Fatal(err)
+	}
+	if statsBody["server_version"] == "" || statsBody["latest_agent_version"] != "0.4.14" {
+		t.Fatalf("unexpected version fields in dashboard stats: %+v", statsBody)
+	}
+
+	// 3. Single upgrade on already up-to-date agent does NOT queue pending
+	var upToDateID int
+	_ = db.QueryRow("SELECT id FROM devices WHERE name='UpToDate'").Scan(&upToDateID)
+	wSingle := doReq("POST", "/api/agent/1/upgrade")
+	if upToDateID != 1 {
+		t.Fatalf("unexpected fixture id %d", upToDateID)
+	}
+	if wSingle.Code != http.StatusOK {
+		t.Fatalf("single upgrade status=%d body=%s", wSingle.Code, wSingle.Body.String())
+	}
+	var singleResp map[string]any
+	_ = json.Unmarshal(wSingle.Body.Bytes(), &singleResp)
+	if singleResp["already_up_to_date"] != true {
+		t.Fatalf("expected already_up_to_date=true, got %+v", singleResp)
+	}
+	var statusUpToDate string
+	_ = db.QueryRow("SELECT agent_upgrade_status FROM devices WHERE name='UpToDate'").Scan(&statusUpToDate)
+	if statusUpToDate != "none" {
+		t.Fatalf("up-to-date agent should remain 'none', got %q", statusUpToDate)
+	}
+
+	// 4. Bulk upgrade queues ONLY outdated agents (Outdated=pending, UpToDate=none)
+	wAll := doReq("POST", "/api/agent/upgrade-all")
+	if wAll.Code != http.StatusOK {
+		t.Fatalf("upgrade-all status=%d body=%s", wAll.Code, wAll.Body.String())
+	}
+	var allResp map[string]any
+	_ = json.Unmarshal(wAll.Body.Bytes(), &allResp)
+	if allResp["queued_count"] != float64(1) {
+		t.Fatalf("expected queued_count=1, got %+v", allResp)
+	}
+	var statusOutdated string
+	_ = db.QueryRow("SELECT agent_upgrade_status FROM devices WHERE name='UpToDate'").Scan(&statusUpToDate)
+	_ = db.QueryRow("SELECT agent_upgrade_status FROM devices WHERE name='Outdated'").Scan(&statusOutdated)
+	if statusUpToDate != "none" || statusOutdated != "pending" {
+		t.Fatalf("expected UpToDate=none, Outdated=pending; got %q, %q", statusUpToDate, statusOutdated)
+	}
+}

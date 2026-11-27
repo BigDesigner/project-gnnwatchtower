@@ -28,6 +28,18 @@ import (
 	"gnnwatchtower/internal/version"
 )
 
+func latestAgentVersion() string {
+	var latest string
+	if database.DB != nil {
+		_ = database.DB.QueryRow("SELECT value FROM system_settings WHERE key = 'agent_latest_version'").Scan(&latest)
+	}
+	latest = version.Normalize(latest)
+	if latest == "" {
+		latest = version.Normalize(version.Get())
+	}
+	return latest
+}
+
 // GetDashboardStats returns high-level system summary
 func GetDashboardStats(c *gin.Context) {
 	devices, err := loadDevices()
@@ -50,7 +62,17 @@ func GetDashboardStats(c *gin.Context) {
 	var company, location string
 	_ = database.DB.QueryRow("SELECT value FROM system_settings WHERE key='client_company_name'").Scan(&company)
 	_ = database.DB.QueryRow("SELECT value FROM system_settings WHERE key='client_location'").Scan(&location)
-	c.JSON(200, gin.H{"total_devices": len(devices), "status_counts": counts, "category_counts": categories, "current_reachability_percentage": ratio, "reachability_observed_count": observed, "client_company_name": company, "client_location": location})
+	c.JSON(200, gin.H{
+		"total_devices":                   len(devices),
+		"status_counts":                   counts,
+		"category_counts":                 categories,
+		"current_reachability_percentage": ratio,
+		"reachability_observed_count":     observed,
+		"client_company_name":             company,
+		"client_location":                 location,
+		"server_version":                  version.Normalize(version.Get()),
+		"latest_agent_version":            latestAgentVersion(),
+	})
 }
 
 func GetDevices(c *gin.Context) {
@@ -981,8 +1003,11 @@ func AgentHeartbeat(c *gin.Context) {
 		return
 	}
 
+	reportVer := version.Normalize(report.AgentVersion)
+	latestVer := latestAgentVersion()
+
 	// Handle agent upgrade feedback or automatic detection upon restart
-	if report.UpgradeStatus == "success" || ((upgStatus == "pending" || upgStatus == "applying" || upgStatus == "downloading") && upgTarget != "" && report.AgentVersion != "" && report.AgentVersion == upgTarget) {
+	if report.UpgradeStatus == "success" || ((upgStatus == "pending" || upgStatus == "applying" || upgStatus == "downloading" || upgStatus == "verifying") && upgTarget != "" && version.IsUpToDate(reportVer, upgTarget)) {
 		if upgStatus != "success" && upgStatus != "none" {
 			_ = database.WithWriteLock(func() error {
 				_, _ = database.DB.Exec(`
@@ -993,11 +1018,11 @@ func AgentHeartbeat(c *gin.Context) {
 					    agent_last_upgrade_at = CURRENT_TIMESTAMP,
 					    agent_version = COALESCE(NULLIF($1, ''), agent_version)
 					WHERE id = $2
-				`, report.AgentVersion, devID)
+				`, reportVer, devID)
 				return nil
 			})
 			upgStatus = "success"
-			incident.DispatchAlert(devName, alertIP, "AJAN BAŞARIYLA GÜNCELLENDİ", fmt.Sprintf("Ajan başarıyla v%s sürümüne yükseltildi.", report.AgentVersion))
+			incident.DispatchAlert(devName, alertIP, "AJAN BAŞARIYLA GÜNCELLENDİ", fmt.Sprintf("Ajan başarıyla v%s sürümüne yükseltildi.", reportVer))
 		} else {
 			// Already notified; prevent notification spam loop and clear target
 			_ = database.WithWriteLock(func() error {
@@ -1008,11 +1033,24 @@ func AgentHeartbeat(c *gin.Context) {
 					    agent_upgrade_error = '',
 					    agent_version = COALESCE(NULLIF($1, ''), agent_version)
 					WHERE id = $2
-				`, report.AgentVersion, devID)
+				`, reportVer, devID)
 				return nil
 			})
 			upgStatus = "none"
 		}
+	} else if upgStatus == "failed" && version.IsUpToDate(reportVer, latestVer) {
+		// Clear stale failure state once agent reports an up-to-date version (e.g. after manual upgrade)
+		_ = database.WithWriteLock(func() error {
+			_, _ = database.DB.Exec(`
+				UPDATE devices 
+				SET agent_upgrade_status = 'none',
+				    agent_upgrade_target = '',
+				    agent_upgrade_error = ''
+				WHERE id = $1
+			`, devID)
+			return nil
+		})
+		upgStatus = "none"
 	} else if report.UpgradeStatus != "" && report.UpgradeStatus != "none" {
 		// Accept active transition states ('downloading', 'applying') even from 'pending' so subsequent 'failed' stops retry loops.
 		// Ignore stale 'failed' when DB was freshly queued as 'pending' so a retry can be dispatched once.
@@ -1063,7 +1101,7 @@ func AgentHeartbeat(c *gin.Context) {
 		}
 
 		// Normal heartbeat update
-		agentVer := report.AgentVersion
+		agentVer := reportVer
 		if agentVer == "" {
 			agentVer = "unknown"
 		}
@@ -1097,9 +1135,17 @@ func AgentHeartbeat(c *gin.Context) {
 			platform = "windows"
 		}
 
-		targetVer := upgTarget
+		targetVer := version.Normalize(upgTarget)
 		if targetVer == "" {
-			targetVer = version.Get()
+			targetVer = latestVer
+		}
+		if version.IsUpToDate(reportVer, targetVer) {
+			_ = database.WithWriteLock(func() error {
+				_, _ = database.DB.Exec("UPDATE devices SET agent_upgrade_status = 'none', agent_upgrade_target = '', agent_upgrade_error = '' WHERE id = $1", devID)
+				return nil
+			})
+			c.JSON(http.StatusOK, models.AgentUpgradeInstruction{Status: "ok", Action: "none"})
+			return
 		}
 
 		checksum := getBinaryChecksum(platform)
@@ -1169,10 +1215,38 @@ func TriggerAgentUpgrade(c *gin.Context) {
 	if !requireServerMode(c, numericID) {
 		return
 	}
-	var targetVersion string
-	_ = database.DB.QueryRow("SELECT value FROM system_settings WHERE key = 'agent_latest_version'").Scan(&targetVersion)
-	if targetVersion == "" {
-		targetVersion = version.Get()
+	targetVersion := latestAgentVersion()
+
+	var isInstalled int
+	var currentVersion, currentStatus string
+	if err := database.DB.QueryRow(`
+		SELECT is_agent_installed, COALESCE(agent_version, ''), COALESCE(agent_upgrade_status, 'none')
+		FROM devices
+		WHERE id = $1 AND monitoring_mode = 'server'
+	`, numericID).Scan(&isInstalled, &currentVersion, &currentStatus); err != nil || isInstalled == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Cihaz bulunamadı veya üzerinde ajan kurulu değil"})
+		return
+	}
+
+	if version.IsUpToDate(currentVersion, targetVersion) {
+		if currentStatus != "none" {
+			_ = database.WithWriteLock(func() error {
+				_, _ = database.DB.Exec(`
+					UPDATE devices
+					SET agent_upgrade_status = 'none',
+					    agent_upgrade_target = '',
+					    agent_upgrade_error = ''
+					WHERE id = $1
+				`, numericID)
+				return nil
+			})
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"message":            fmt.Sprintf("Ajan zaten güncel sürümde (v%s).", version.Normalize(currentVersion)),
+			"already_up_to_date": true,
+			"target_version":     targetVersion,
+		})
+		return
 	}
 
 	var rows int64
@@ -1183,7 +1257,7 @@ func TriggerAgentUpgrade(c *gin.Context) {
 			    agent_upgrade_target = $1,
 			    agent_upgrade_error = ''
 			WHERE id = $2 AND is_agent_installed = 1 AND monitoring_mode='server'
-		`, targetVersion, id)
+		`, targetVersion, numericID)
 		if execErr != nil {
 			return execErr
 		}
@@ -1206,32 +1280,62 @@ func TriggerAgentUpgrade(c *gin.Context) {
 	})
 }
 
-// TriggerAllAgentsUpgrade queues upgrade instructions for all devices with agents
+// TriggerAllAgentsUpgrade queues upgrade instructions only for outdated installed server agents
 func TriggerAllAgentsUpgrade(c *gin.Context) {
 	if database.DB == nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Veritabanı hazır değil"})
 		return
 	}
 
-	var targetVersion string
-	_ = database.DB.QueryRow("SELECT value FROM system_settings WHERE key = 'agent_latest_version'").Scan(&targetVersion)
-	if targetVersion == "" {
-		targetVersion = version.Get()
+	targetVersion := latestAgentVersion()
+
+	rows, err := database.DB.Query(`
+		SELECT id, COALESCE(agent_version, '')
+		FROM devices
+		WHERE is_agent_installed = 1 AND monitoring_mode = 'server'
+	`)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	var outdatedIDs []int
+	for rows.Next() {
+		var devID int
+		var agentVer string
+		if scanErr := rows.Scan(&devID, &agentVer); scanErr == nil {
+			if !version.IsUpToDate(agentVer, targetVersion) {
+				outdatedIDs = append(outdatedIDs, devID)
+			}
+		}
+	}
+	_ = rows.Close()
+
+	if len(outdatedIDs) == 0 {
+		c.JSON(http.StatusOK, gin.H{
+			"message":        fmt.Sprintf("Tüm kayıtlı ajanlar zaten güncel sürümde (v%s).", targetVersion),
+			"queued_count":   0,
+			"target_version": targetVersion,
+		})
+		return
 	}
 
 	var count int64
-	err := database.WithWriteLock(func() error {
-		res, execErr := database.DB.Exec(`
-			UPDATE devices 
-			SET agent_upgrade_status = 'pending',
-			    agent_upgrade_target = $1,
-			    agent_upgrade_error = ''
-			WHERE is_agent_installed = 1 AND monitoring_mode='server'
-		`, targetVersion)
-		if execErr != nil {
-			return execErr
+	err = database.WithWriteLock(func() error {
+		for _, devID := range outdatedIDs {
+			res, execErr := database.DB.Exec(`
+				UPDATE devices 
+				SET agent_upgrade_status = 'pending',
+				    agent_upgrade_target = $1,
+				    agent_upgrade_error = ''
+				WHERE id = $2 AND is_agent_installed = 1 AND monitoring_mode = 'server'
+			`, targetVersion, devID)
+			if execErr != nil {
+				return execErr
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				count += n
+			}
 		}
-		count, _ = res.RowsAffected()
 		return nil
 	})
 	if err != nil {
@@ -1240,7 +1344,7 @@ func TriggerAllAgentsUpgrade(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"message":        fmt.Sprintf("%d adet ajana uzaktan güncelleme talimatı iletildi.", count),
+		"message":        fmt.Sprintf("%d adet eski sürümdeki ajana uzaktan güncelleme talimatı iletildi.", count),
 		"queued_count":   count,
 		"target_version": targetVersion,
 	})
@@ -1248,13 +1352,7 @@ func TriggerAllAgentsUpgrade(c *gin.Context) {
 
 // GetAgentVersions returns information about available agent binaries and checksums
 func GetAgentVersions(c *gin.Context) {
-	var latestVersion string
-	if database.DB != nil {
-		_ = database.DB.QueryRow("SELECT value FROM system_settings WHERE key = 'agent_latest_version'").Scan(&latestVersion)
-	}
-	if latestVersion == "" {
-		latestVersion = version.Get()
-	}
+	latestVersion := latestAgentVersion()
 
 	winHash := getBinaryChecksum("windows")
 	linuxHash := getBinaryChecksum("linux")

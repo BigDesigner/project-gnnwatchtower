@@ -23,3 +23,27 @@ export const telemetryCurrent = (d, now = Date.now()) => !!d.telemetry_fresh && 
 export const nasType = type => ['nas','synology','qnap','storage','truenas','freenas','netapp'].includes(type)
 export const metric = (d, key) => telemetryCurrent(d) && typeof d[key] === 'number' ? d[key].toLocaleString('tr-TR', { maximumFractionDigits: 1 }) + ' %' : '—'
 export const apiError = (err, fallback = 'İşlem tamamlanamadı. Bağlantıyı kontrol edip yeniden deneyin.') => err.response?.data?.error || fallback
+export const normalizeVersion = v => String(v ?? '').trim().replace(/^v/i, '')
+export function compareVersions(a, b) {
+ const na = normalizeVersion(a)
+ const nb = normalizeVersion(b)
+ if (!na || !nb || !/^\d+(\.\d+)*$/.test(na) || !/^\d+(\.\d+)*$/.test(nb)) return null
+ const pa = na.split('.').map(Number)
+ const pb = nb.split('.').map(Number)
+ const len = Math.max(pa.length, pb.length)
+ for (let i = 0; i < len; i++) {
+  const va = pa[i] || 0
+  const vb = pb[i] || 0
+  if (va < vb) return -1
+  if (va > vb) return 1
+ }
+ return 0
+}
+export function isAgentUpToDate(device, latestVersion) {
+ if (!device?.is_agent_installed) return false
+ const cur = normalizeVersion(device.agent_version)
+ const target = normalizeVersion(latestVersion)
+ if (!cur || !target || cur.toLowerCase() === 'unknown' || cur === '?') return false
+ const cmp = compareVersions(cur, target)
+ return cmp !== null ? cmp >= 0 : cur === target
+}

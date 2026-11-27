@@ -17,7 +17,7 @@
           <span class="material-symbols-outlined text-[16px]">shield</span>
         </div>
         <span class="font-semibold text-sm tracking-tight text-white group-hover:text-blue-100 transition-colors">GNNwatchtower</span>
-        <span class="text-[10px] font-mono text-emerald-400 font-medium px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25">v{{ APP_VERSION }}</span>
+        <span class="text-[10px] font-mono text-emerald-400 font-medium px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25">v{{ displayVersion }}</span>
       </a>
 
       <div class="hidden md:block h-4 w-px bg-[#232936]"></div>
@@ -193,8 +193,13 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { APP_VERSION } from '../version'
+import { normalizeVersion } from '../devicePolicy'
 
 const props = defineProps({
+  version: {
+    type: String,
+    default: ''
+  },
   stats: {
     type: Object,
     default: () => ({})
@@ -236,6 +241,7 @@ defineEmits([
   'toggle-sidebar'
 ])
 
+const displayVersion = computed(() => normalizeVersion(props.version) || normalizeVersion(props.stats?.server_version) || normalizeVersion(APP_VERSION))
 const onlineCount = computed(() => props.stats?.status_counts?.online ?? props.stats?.online_devices ?? 0)
 const isUserMenuOpen = ref(false)
 const searchInput = ref(null)

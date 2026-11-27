@@ -1,7 +1,8 @@
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from "vue";
 import api from "./services/api";
-import { sections, stateLabels, typeLabels, categoryView, categoryLabel, observation, dateTime, apiError, telemetryCurrent, nasType } from "./devicePolicy";
+import { APP_VERSION } from "./version";
+import { sections, stateLabels, typeLabels, categoryView, categoryLabel, observation, dateTime, apiError, telemetryCurrent, nasType, normalizeVersion, isAgentUpToDate } from "./devicePolicy";
 import TopBar from "./components/TopBar.vue";
 import Sidebar from "./components/Sidebar.vue";
 import ServerTable from "./components/ServerTable.vue";
@@ -75,7 +76,24 @@ const categoryStats = (mode) => {
   };
 };
 
+const serverVersion = computed(() => normalizeVersion(stats.value?.server_version) || normalizeVersion(APP_VERSION));
+const latestAgentVersion = computed(() => normalizeVersion(stats.value?.latest_agent_version) || serverVersion.value);
+const uiVersionMismatch = computed(() => {
+  const live = normalizeVersion(stats.value?.server_version);
+  const bundled = normalizeVersion(APP_VERSION);
+  return !!live && !!bundled && live !== bundled;
+});
 const installedCount = computed(() => inCategory("server").filter((d) => d.is_agent_installed).length);
+const activeUpgradeStates = ["pending", "downloading", "verifying", "applying"];
+const outdatedAgents = computed(() => inCategory("server").filter((d) =>
+  d.is_agent_installed &&
+  !isAgentUpToDate(d, latestAgentVersion.value) &&
+  !activeUpgradeStates.includes(d.agent_upgrade_status)
+));
+const upgradingAgentsCount = computed(() => inCategory("server").filter((d) =>
+  d.is_agent_installed &&
+  activeUpgradeStates.includes(d.agent_upgrade_status)
+).length);
 const freshServers = computed(() => inCategory("server").filter((d) => telemetryCurrent(d, clock.value)));
 const currentDevices = computed(() => inCategory(viewInfo.value.mode));
 const inventoryTypes = computed(() => [...new Set(currentDevices.value.map((d) => d.device_type))].sort());
@@ -240,12 +258,16 @@ async function runAction(fn, success) {
   actionError.value = "";
   message.value = "";
   try {
-    await fn();
-    message.value = success;
+    const result = await fn();
+    message.value = typeof result === "string" && result ? result : success;
     await refresh();
   } catch (e) {
     actionError.value = apiError(e);
   }
+}
+
+function reloadPage() {
+  window.location.reload();
 }
 
 function deleteDevice(d) {
@@ -263,14 +285,25 @@ function toggleProfile(d) {
 
 function upgrade(d) {
   if (currentView.value !== "devices" || d.monitoring_mode !== "server") return;
-  if (confirm(d.name + " ajanına güncelleme talimatı gönderilsin mi?")) {
-    runAction(() => api.upgradeAgent(d.id), "Güncelleme talimatı kuyruğa alındı.");
+  if (isAgentUpToDate(d, latestAgentVersion.value)) {
+    message.value = `${d.name} ajanı zaten güncel sürümde (v${normalizeVersion(d.agent_version)}).`;
+    return;
+  }
+  if (confirm(`${d.name} ajanına v${latestAgentVersion.value} güncelleme talimatı gönderilsin mi?`)) {
+    runAction(async () => {
+      const res = await api.upgradeAgent(d.id);
+      return res?.message || "Güncelleme talimatı kuyruğa alındı.";
+    });
   }
 }
 
 function upgradeAll() {
-  if (currentView.value === "devices" && confirm("Kayıtlı tüm Windows/Linux ajanlarına güncelleme talimatı gönderilsin mi?")) {
-    runAction(() => api.upgradeAllAgents(), "Toplu güncelleme talimatı kuyruğa alındı.");
+  if (currentView.value !== "devices" || outdatedAgents.value.length === 0) return;
+  if (confirm(`Eski sürümdeki ${outdatedAgents.value.length} Windows/Linux ajanına v${latestAgentVersion.value} güncelleme talimatı gönderilsin mi?`)) {
+    runAction(async () => {
+      const res = await api.upgradeAllAgents();
+      return res?.message || "Toplu güncelleme talimatı kuyruğa alındı.";
+    });
   }
 }
 
@@ -414,6 +447,7 @@ onUnmounted(() => {
   <div class="min-h-screen bg-canvas text-txt-primary flex flex-col antialiased select-text">
     <!-- Top Bar Component -->
     <TopBar 
+      :version="serverVersion"
       :stats="stats" 
       :gateway="gateway"
       :reachability="reachability"
@@ -491,14 +525,29 @@ onUnmounted(() => {
                 <span>Ajan Dağıtımı</span>
               </button>
               <button 
-                v-if="installedCount > 0"
+                v-if="outdatedAgents.length > 0"
                 @click="upgradeAll"
                 class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#181e28] hover:bg-[#1f2736] text-txt-primary border border-[#232936] transition-colors shadow-sm"
-                title="Tüm Windows/Linux ajanlarını uzaktan son sürüme güncelle"
+                :title="'Eski sürümdeki ' + outdatedAgents.length + ' ajanı v' + latestAgentVersion + ' sürümüne güncelle'"
               >
                 <span class="material-symbols-outlined text-[16px] text-blue-400">system_update_alt</span>
-                <span>Ajanları Güncelle</span>
+                <span>Ajanları Güncelle ({{ outdatedAgents.length }})</span>
               </button>
+              <span
+                v-else-if="upgradingAgentsCount > 0"
+                class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-500/10 text-blue-400 border border-blue-500/20"
+              >
+                <span class="material-symbols-outlined text-[15px] animate-spin">sync</span>
+                <span>{{ upgradingAgentsCount }} Ajan Güncelleniyor</span>
+              </span>
+              <span
+                v-else-if="installedCount > 0"
+                class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+                :title="'Tüm kayıtlı ajanlar v' + latestAgentVersion + ' sürümünde'"
+              >
+                <span class="material-symbols-outlined text-[15px]">check_circle</span>
+                <span>Tüm Ajanlar Güncel</span>
+              </span>
             </template>
 
             <!-- Category Specific Add Device Button -->
@@ -514,6 +563,16 @@ onUnmounted(() => {
         </div>
 
         <!-- Global Alert Toasts -->
+        <div v-if="uiVersionMismatch" class="p-3.5 rounded-lg bg-blue-500/10 border border-blue-500/25 text-blue-300 text-xs flex items-center justify-between gap-3 shadow-sm">
+          <div class="flex items-center gap-2">
+            <span class="material-symbols-outlined text-[18px] text-blue-400">system_update</span>
+            <span>Sunucu <strong>v{{ serverVersion }}</strong> sürümüne güncellendi (tarayıcıda yüklü arayüz v{{ APP_VERSION }}). Güncel arayüzü yüklemek için sayfayı yenileyin.</span>
+          </div>
+          <button @click="reloadPage" class="px-2.5 py-1 rounded bg-blue-500/20 hover:bg-blue-500/30 text-blue-200 font-medium transition-colors whitespace-nowrap">
+            Sayfayı Yenile
+          </button>
+        </div>
+
         <div v-if="fetchError" class="p-3.5 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-400 text-xs flex items-center justify-between shadow-sm">
           <div class="flex items-center gap-2">
             <span class="material-symbols-outlined text-[18px]">error</span>
@@ -994,7 +1053,8 @@ onUnmounted(() => {
               v-if="pageDevices.length" 
               :is="currentView === 'devices' ? ServerTable : currentView === 'websites' ? WebsiteTable : IpDeviceTable" 
               :devices="pageDevices" 
-              :now="clock" 
+              :now="clock"
+              :latest-version="currentView === 'devices' ? latestAgentVersion : undefined"
               @edit="editDevice" 
               @delete="deleteDevice" 
               @profile="toggleProfile" 
@@ -1279,7 +1339,8 @@ onUnmounted(() => {
     <!-- Modals -->
     <AgentModal 
       v-if="currentView === 'devices' && agentOpen && !loginOpen && !passwordForced" 
-      :is-open="true" 
+      :is-open="true"
+      :version="latestAgentVersion"
       @close="agentOpen = false" 
     />
     <AddDeviceModal 

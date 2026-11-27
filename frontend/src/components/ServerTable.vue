@@ -67,8 +67,11 @@
                 <span class="font-medium" :class="telemetryCurrent(d, now) ? 'text-emerald-400' : 'text-txt-muted'">
                   {{ telemetryCurrent(d, now) ? 'Güncel Veri' : 'Veri Bekleniyor' }}
                 </span>
-                <span class="text-[10px] font-mono px-1 py-0.2 rounded bg-[#181e28] text-txt-secondary border border-[#232936]">
-                  v{{ d.agent_version || '?' }}
+                <span
+                  class="text-[10px] font-mono px-1 py-0.2 rounded border"
+                  :class="isUpToDate(d) ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25' : normalizeVersion(d.agent_version) ? 'bg-amber-500/10 text-amber-300 border-amber-500/25' : 'bg-[#181e28] text-txt-secondary border-[#232936]'"
+                >
+                  v{{ normalizeVersion(d.agent_version) || '?' }}
                 </span>
               </div>
               <span v-if="d.latest_metric_at" class="text-[10px] text-txt-muted">
@@ -155,28 +158,47 @@
 
               <!-- Ajan Güncelleme Butonu / Durum Rozeti -->
               <div v-if="d.is_agent_installed" class="flex items-center gap-1 text-[11px]">
-                <button 
-                  v-if="!['pending','downloading','applying'].includes(d.agent_upgrade_status)"
-                  @click="$emit('upgrade', d)"
-                  class="text-blue-400 hover:text-blue-300 hover:underline flex items-center gap-1 text-[11px]"
-                  title="Ajanı uzaktan son sürüme güncelle"
-                >
-                  <span class="material-symbols-outlined text-[13px]">system_update_alt</span>
-                  <span>Ajanı Güncelle</span>
-                </button>
-
-                <!-- Canlı Güncelleme Durum Rozeti -->
+                <!-- Aktif Güncelleme Durumu -->
                 <span 
-                  v-if="d.agent_upgrade_status && d.agent_upgrade_status !== 'none'"
-                  class="px-1.5 py-0.2 rounded font-mono text-[10px] border flex items-center gap-1"
+                  v-if="isUpgrading(d)"
+                  class="px-1.5 py-0.5 rounded font-mono text-[10px] border flex items-center gap-1"
                   :class="getUpgradeBadgeClass(d.agent_upgrade_status)"
                   :title="d.agent_upgrade_error || d.agent_upgrade_status"
                 >
-                  <span v-if="['pending','downloading','applying'].includes(d.agent_upgrade_status)" class="material-symbols-outlined text-[11px] animate-spin">sync</span>
+                  <span class="material-symbols-outlined text-[11px] animate-spin">sync</span>
                   <span>{{ getUpgradeStatusLabel(d.agent_upgrade_status) }}</span>
                 </span>
+
+                <!-- Güncel Sürüm Rozeti -->
+                <span
+                  v-else-if="isUpToDate(d)"
+                  class="px-1.5 py-0.5 rounded font-mono text-[10px] border flex items-center gap-1 bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                  :title="'Ajan güncel (v' + normalizeVersion(d.agent_version) + ')'"
+                >
+                  <span class="material-symbols-outlined text-[11px]">check_circle</span>
+                  <span>Güncel</span>
+                </span>
+
+                <!-- Eski Sürüm: Güncelleme Butonu (+ varsa önceki hata rozeti) -->
+                <template v-else>
+                  <button 
+                    @click="$emit('upgrade', d)"
+                    class="text-blue-400 hover:text-blue-300 hover:underline flex items-center gap-1 text-[11px]"
+                    :title="targetVersionLabel ? 'Ajanı v' + targetVersionLabel + ' sürümüne güncelle' : 'Ajanı uzaktan son sürüme güncelle'"
+                  >
+                    <span class="material-symbols-outlined text-[13px]">system_update_alt</span>
+                    <span>Ajanı Güncelle</span>
+                  </button>
+                  <span 
+                    v-if="d.agent_upgrade_status === 'failed'"
+                    class="px-1.5 py-0.5 rounded font-mono text-[10px] border flex items-center gap-1 bg-rose-500/10 text-rose-400 border-rose-500/20"
+                    :title="d.agent_upgrade_error || 'Güncelleme başarısız'"
+                  >
+                    <span>Hata</span>
+                  </span>
+                </template>
               </div>
-              <span v-if="d.agent_upgrade_status === 'failed' && d.agent_upgrade_error" class="text-[10px] text-rose-400 max-w-[200px] truncate" :title="d.agent_upgrade_error">
+              <span v-if="!isUpToDate(d) && d.agent_upgrade_status === 'failed' && d.agent_upgrade_error" class="text-[10px] text-rose-400 max-w-[200px] truncate" :title="d.agent_upgrade_error">
                 {{ d.agent_upgrade_error }}
               </span>
             </div>
@@ -188,16 +210,24 @@
 </template>
 
 <script setup>
+import { computed } from "vue";
 import DeviceStatus from "./DeviceStatus.vue";
 import DeviceActions from "./DeviceActions.vue";
-import { dateTime, latency, typeLabels, telemetryCurrent } from "../devicePolicy";
+import { APP_VERSION } from "../version";
+import { dateTime, latency, typeLabels, telemetryCurrent, normalizeVersion, isAgentUpToDate } from "../devicePolicy";
 
-defineProps({ 
+const props = defineProps({ 
   now: Number, 
-  devices: { type: Array, default: () => [] } 
+  devices: { type: Array, default: () => [] },
+  latestVersion: { type: String, default: "" }
 });
 
 defineEmits(["edit", "delete", "profile", "incidents", "select", "upgrade"]);
+
+const activeUpgradeStates = ["pending", "downloading", "verifying", "applying"];
+const targetVersionLabel = computed(() => normalizeVersion(props.latestVersion) || normalizeVersion(APP_VERSION));
+const isUpgrading = (d) => activeUpgradeStates.includes(d.agent_upgrade_status);
+const isUpToDate = (d) => isAgentUpToDate(d, targetVersionLabel.value);
 
 function getTextColor(val) {
   if (val >= 85) return 'text-rose-400';
