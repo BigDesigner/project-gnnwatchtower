@@ -173,8 +173,8 @@ func TestVersionCachingAndSelectiveAgentUpgrade(t *testing.T) {
 	}
 	defer db.Close()
 
-	_, _ = db.Exec(`INSERT OR REPLACE INTO system_settings(key, value) VALUES('agent_latest_version', '0.4.15')`)
-	_, err = db.Exec(`INSERT INTO devices(name,ip_address,device_type,monitoring_mode,is_agent_installed,agent_token,agent_version,agent_upgrade_status) VALUES('UpToDate','192.0.2.61','linux','server',1,'tok-uptodate-1','0.4.15','none')`)
+	_, _ = db.Exec(`INSERT OR REPLACE INTO system_settings(key, value) VALUES('agent_latest_version', '0.4.16')`)
+	_, err = db.Exec(`INSERT INTO devices(name,ip_address,device_type,monitoring_mode,is_agent_installed,agent_token,agent_version,agent_upgrade_status) VALUES('UpToDate','192.0.2.61','linux','server',1,'tok-uptodate-1','0.4.16','none')`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func TestVersionCachingAndSelectiveAgentUpgrade(t *testing.T) {
 	if err := json.Unmarshal(wStats.Body.Bytes(), &statsBody); err != nil {
 		t.Fatal(err)
 	}
-	if statsBody["server_version"] == "" || statsBody["latest_agent_version"] != "0.4.15" {
+	if statsBody["server_version"] == "" || statsBody["latest_agent_version"] != "0.4.16" {
 		t.Fatalf("unexpected version fields in dashboard stats: %+v", statsBody)
 	}
 

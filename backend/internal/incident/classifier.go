@@ -3,11 +3,14 @@ package incident
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +18,36 @@ import (
 	"gnnwatchtower/internal/database"
 	"gnnwatchtower/internal/version"
 )
+
+var (
+	telegramBotURLPattern = regexp.MustCompile(`(?i)(api\.telegram\.org/bot)[^/\s"'?]+`)
+	discordWebhookPattern = regexp.MustCompile(`(?i)(/api(?:/v\d+)?/webhooks/)[^\s"'?]+`)
+)
+
+// sanitizeTransportError strips URL credentials/tokens from *url.Error and any secret substrings before logging or returning.
+func sanitizeTransportError(err error, secrets ...string) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		msg = urlErr.Err.Error()
+	}
+	return redactSecretText(msg, secrets...)
+}
+
+func redactSecretText(text string, secrets ...string) string {
+	out := telegramBotURLPattern.ReplaceAllString(text, "${1}[REDACTED]")
+	out = discordWebhookPattern.ReplaceAllString(out, "${1}[REDACTED]")
+	for _, s := range secrets {
+		s = strings.TrimSpace(s)
+		if len(s) >= 6 {
+			out = strings.ReplaceAll(out, s, "[REDACTED]")
+		}
+	}
+	return out
+}
 
 // EvaluateSimultaneousOutages checks if multiple devices failed in the same minute
 func EvaluateSimultaneousOutages(triggerDeviceID int, incidentID int) {
@@ -533,15 +566,17 @@ func SendBrevoEmail(apiKey, senderName, senderEmail, recipientEmail, devName, ip
 	client := notificationClient()
 	resp, err := client.Do(req)
 	if err != nil {
-		log.Printf("[Alert Engine] Brevo email dispatch error: %v", err)
-		return fmt.Errorf("Ağ bağlantı hatası: %v", err)
+		safeErr := sanitizeTransportError(err, apiKey)
+		log.Printf("[Alert Engine] Brevo email dispatch error: %s", safeErr)
+		return fmt.Errorf("Ağ bağlantı hatası: %s", safeErr)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
-		log.Printf("[Alert Engine] Brevo email API error (%d): %s", resp.StatusCode, string(respBody))
-		return fmt.Errorf("Brevo API Hatası (%d): %s", resp.StatusCode, string(respBody))
+		safeBody := redactSecretText(string(respBody), apiKey)
+		log.Printf("[Alert Engine] Brevo email API error (%d): %s", resp.StatusCode, safeBody)
+		return fmt.Errorf("Brevo API Hatası (%d): %s", resp.StatusCode, safeBody)
 	}
 
 	log.Printf("[Alert Engine] Brevo email dispatched to %s (Status: %d)", recipientEmail, resp.StatusCode)
@@ -571,20 +606,22 @@ func SendTelegram(token, chatID, text string) error {
 	client := notificationClient()
 	resp, err := client.Post(apiURL, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		log.Printf("[Alert Engine] Telegram HTTP error: %v", err)
-		return fmt.Errorf("Ağ bağlantı hatası: %v", err)
+		safeErr := sanitizeTransportError(err, token, apiURL)
+		log.Printf("[Alert Engine] Telegram HTTP error: %s", safeErr)
+		return fmt.Errorf("Ağ bağlantı hatası: %s", safeErr)
 	}
 	defer resp.Body.Close()
 
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	if resp.StatusCode != http.StatusOK {
-		log.Printf("[Alert Engine] Telegram API error (%d): %s", resp.StatusCode, string(respBody))
+		safeBody := redactSecretText(string(respBody), token, apiURL)
+		log.Printf("[Alert Engine] Telegram API error (%d): %s", resp.StatusCode, safeBody)
 		var tgErr struct {
 			Description string `json:"description"`
 		}
 		_ = json.Unmarshal(respBody, &tgErr)
 		if tgErr.Description != "" {
-			return fmt.Errorf("Telegram API Hatası (%d): %s", resp.StatusCode, tgErr.Description)
+			return fmt.Errorf("Telegram API Hatası (%d): %s", resp.StatusCode, redactSecretText(tgErr.Description, token, apiURL))
 		}
 		return fmt.Errorf("Telegram API Hatası: HTTP %d", resp.StatusCode)
 	}
@@ -614,15 +651,17 @@ func SendDiscord(webhookURL, payloadOrText string) error {
 	client := notificationClient()
 	resp, err := client.Post(webhookURL, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		log.Printf("[Alert Engine] Discord HTTP error: %v", err)
-		return fmt.Errorf("Ağ bağlantı hatası: %v", err)
+		safeErr := sanitizeTransportError(err, webhookURL)
+		log.Printf("[Alert Engine] Discord HTTP error: %s", safeErr)
+		return fmt.Errorf("Ağ bağlantı hatası: %s", safeErr)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
-		log.Printf("[Alert Engine] Discord Webhook error (%d): %s", resp.StatusCode, string(respBody))
-		return fmt.Errorf("Discord Webhook Hatası (%d): %s", resp.StatusCode, string(respBody))
+		safeBody := redactSecretText(string(respBody), webhookURL)
+		log.Printf("[Alert Engine] Discord Webhook error (%d): %s", resp.StatusCode, safeBody)
+		return fmt.Errorf("Discord Webhook Hatası (%d): %s", resp.StatusCode, safeBody)
 	}
 
 	log.Printf("[Alert Engine] Discord notification delivered successfully")

@@ -2,6 +2,8 @@ package incident
 
 import (
 	"encoding/json"
+	"errors"
+	"net/url"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -262,5 +264,33 @@ func TestFormatSlackAlert(t *testing.T) {
 	}
 	if !strings.Contains(att.Text, "```") || !strings.Contains(att.Text, "┌───────────┬────────────────────────────┐") {
 		t.Errorf("attachment text missing ASCII table: %s", att.Text)
+	}
+}
+
+func TestAlertErrorRedactsSecrets(t *testing.T) {
+	tgToken := "123456789:FAKE_TELEGRAM_TOKEN_ABC"
+	tgURL := "https://api.telegram.org/bot" + tgToken + "/sendMessage"
+	tgErr := &url.Error{Op: "Post", URL: tgURL, Err: errors.New("lookup api.telegram.org: i/o timeout")}
+	gotTG := sanitizeTransportError(tgErr, tgToken, tgURL)
+	if strings.Contains(gotTG, tgToken) || strings.Contains(gotTG, "bot123456") {
+		t.Fatalf("telegram token leaked in error: %q", gotTG)
+	}
+	if !strings.Contains(gotTG, "i/o timeout") {
+		t.Fatalf("expected underlying network cause preserved, got %q", gotTG)
+	}
+
+	discordURL := "https://discord.com/api/webhooks/111222333/FAKE_DISCORD_WEBHOOK_SECRET"
+	discordErr := &url.Error{Op: "Post", URL: discordURL, Err: errors.New("dial tcp: connection refused")}
+	gotDiscord := sanitizeTransportError(discordErr, discordURL)
+	if strings.Contains(gotDiscord, "FAKE_DISCORD_WEBHOOK_SECRET") || strings.Contains(gotDiscord, "111222333") {
+		t.Fatalf("discord webhook secret leaked in error: %q", gotDiscord)
+	}
+	if !strings.Contains(gotDiscord, "connection refused") {
+		t.Fatalf("expected underlying network cause preserved, got %q", gotDiscord)
+	}
+
+	rawMixed := redactSecretText("failed calling https://api.telegram.org/bot"+tgToken+"/sendMessage and "+discordURL, tgToken, discordURL)
+	if strings.Contains(rawMixed, tgToken) || strings.Contains(rawMixed, "FAKE_DISCORD_WEBHOOK_SECRET") {
+		t.Fatalf("regex/literal redaction missed secret: %q", rawMixed)
 	}
 }
