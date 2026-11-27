@@ -146,3 +146,22 @@ func TestFreshAgentReportPreventsPingOutage(t *testing.T) {
 		t.Fatal("stale agent hid real outage", status, alerts)
 	}
 }
+
+func TestICMPFailureLogDeduplication(t *testing.T) {
+	const ip = "192.0.2.99"
+	clearICMPFailure(ip)
+	if !shouldLogICMPFailure(ip, false) {
+		t.Fatal("first ICMP failure must be logged")
+	}
+	if shouldLogICMPFailure(ip, false) {
+		t.Fatal("repeated ICMP no-reply must be suppressed")
+	}
+	if !shouldLogICMPFailure(ip, true) {
+		t.Fatal("local execution failure must always be logged")
+	}
+	clearICMPFailure(ip)
+	if !shouldLogICMPFailure(ip, false) {
+		t.Fatal("ICMP failure after recovery must be logged again")
+	}
+	clearICMPFailure(ip)
+}

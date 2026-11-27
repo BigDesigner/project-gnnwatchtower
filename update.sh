@@ -92,6 +92,9 @@ bash "$SOURCE_DIR/scripts/harden-collector.sh"
 if [ -d /opt/gnnwatchtower-agent ]; then
     systemctl stop gnnwatchtower-agent 2>/dev/null || true
     install -m 755 "$BUILD_DIR/bin/gnnwatchtower-agent" /opt/gnnwatchtower-agent/gnnwatchtower-agent
+    if [ -f /etc/systemd/system/gnnwatchtower-agent.service ]; then
+        sed -i 's|-server http://|-server https://|g' /etc/systemd/system/gnnwatchtower-agent.service
+    fi
 fi
 systemctl daemon-reload
 systemctl restart gnnwatchtower

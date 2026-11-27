@@ -340,11 +340,9 @@ func main() {
 			resolvedServerURL = saved
 		}
 	}
+	resolvedServerURL = normalizeAgentServerURL(resolvedServerURL)
 	if !isDefaultLocal(resolvedServerURL) {
 		saveServerURL(resolvedServerURL)
-	}
-	if resolvedServerURL == "" {
-		resolvedServerURL = "https://127.0.0.1:3800"
 	}
 
 	_ = requireHTTPSFlag
@@ -407,15 +405,30 @@ func main() {
 	runAgentLoop(resolvedServerURL, resolvedToken, *intervalSec, nil)
 }
 
+func normalizeAgentServerURL(raw string) string {
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if u == "" {
+		return "https://127.0.0.1:3800"
+	}
+	if len(u) >= 7 && strings.EqualFold(u[:7], "http://") {
+		return "https://" + u[7:]
+	}
+	if !strings.Contains(u, "://") {
+		return "https://" + u
+	}
+	return u
+}
+
 func runAgentLoop(serverURL, token string, intervalSec int, stopChan <-chan struct{}) {
 	if intervalSec <= 0 {
 		intervalSec = 15
 	}
-	if serverURL == "" || serverURL == "http://127.0.0.1:3800" || serverURL == "http://localhost:3800" {
-		if saved := loadServerURL(); saved != "" && saved != "http://127.0.0.1:3800" && saved != "http://localhost:3800" {
+	if serverURL == "" || serverURL == "http://127.0.0.1:3800" || serverURL == "http://localhost:3800" || serverURL == "https://127.0.0.1:3800" || serverURL == "https://localhost:3800" {
+		if saved := loadServerURL(); saved != "" && saved != "http://127.0.0.1:3800" && saved != "http://localhost:3800" && saved != "https://127.0.0.1:3800" && saved != "https://localhost:3800" {
 			serverURL = saved
 		}
 	}
+	serverURL = normalizeAgentServerURL(serverURL)
 	hostname, _ := os.Hostname()
 
 	// Check for upgrade marker from previous upgrade

@@ -1,6 +1,6 @@
 # GNNwatchtower
 
-[![Sürüm](https://img.shields.io/badge/version-0.4.14-blue)](VERSION)
+[![Sürüm](https://img.shields.io/badge/version-0.4.15-blue)](VERSION)
 [![Go](https://img.shields.io/badge/Go-1.22%2B-00ADD8)](backend/go.mod)
 [![Vue](https://img.shields.io/badge/Vue-3-4FC08D)](frontend/package.json)
 [![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57)](backend/internal/database/db.go)

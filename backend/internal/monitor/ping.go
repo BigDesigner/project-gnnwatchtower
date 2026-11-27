@@ -19,6 +19,31 @@ import (
 // Serialize OS ping children: preserve one packet per scheduled target.
 var pingMu sync.Mutex
 
+var (
+	icmpLogMu      sync.Mutex
+	icmpLastFailed = map[string]bool{}
+)
+
+func shouldLogICMPFailure(ip string, isLocalErr bool) bool {
+	icmpLogMu.Lock()
+	defer icmpLogMu.Unlock()
+	if isLocalErr {
+		icmpLastFailed[ip] = true
+		return true
+	}
+	if icmpLastFailed[ip] {
+		return false
+	}
+	icmpLastFailed[ip] = true
+	return true
+}
+
+func clearICMPFailure(ip string) {
+	icmpLogMu.Lock()
+	delete(icmpLastFailed, ip)
+	icmpLogMu.Unlock()
+}
+
 var rttRegex = regexp.MustCompile(`(?:time|zaman)=\s*([0-9.]+)\s*ms`)
 
 // ProbeICMP sends one OS ping. No TCP fallback, retries, raw socket or privilege changes.
@@ -56,40 +81,54 @@ func ProbeICMP(ip string, timeout time.Duration) (bool, *float64, error) {
 	cmd := exec.CommandContext(ctx, command, args...)
 	started := time.Now()
 	out, err := cmd.CombinedOutput()
-	if err != nil {
-		code := -1
-		if cmd.ProcessState != nil {
-			code = cmd.ProcessState.ExitCode()
-		}
-		detail := string(out)
-		if len(detail) > 512 {
-			detail = detail[:512]
-		}
-		log.Printf("[Monitor] ICMP target=%s exit=%d elapsed_ms=%d deadline=%t output=%q", ip, code, time.Since(started).Milliseconds(), ctx.Err() != nil, detail)
+	elapsedMs := time.Since(started).Milliseconds()
+	code := -1
+	if cmd.ProcessState != nil {
+		code = cmd.ProcessState.ExitCode()
+	}
+	detail := string(out)
+	if len(detail) > 512 {
+		detail = detail[:512]
 	}
 	if ctx.Err() != nil {
+		if shouldLogICMPFailure(ip, true) {
+			log.Printf("[Monitor] ICMP target=%s exit=%d elapsed_ms=%d deadline=true output=%q", ip, code, elapsedMs, detail)
+		}
 		return false, nil, fmt.Errorf("local ping process deadline exceeded")
 	}
 	output := strings.ToLower(string(out))
 	for _, s := range []string{"operation not permitted", "permission denied", "not permitted", "general failure", "invalid option", "illegal option", "network is unreachable", "no route to host"} {
 		if strings.Contains(output, s) {
+			if shouldLogICMPFailure(ip, true) {
+				log.Printf("[Monitor] ICMP target=%s exit=%d elapsed_ms=%d local_err=true output=%q", ip, code, elapsedMs, detail)
+			}
 			return false, nil, fmt.Errorf("local ICMP execution unavailable")
 		}
 	}
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && (exit.ExitCode() == 1 || (runtime.GOOS == "darwin" && exit.ExitCode() == 2)) {
+			if shouldLogICMPFailure(ip, false) {
+				log.Printf("[Monitor] ICMP target=%s no reply (exit=%d elapsed_ms=%d)", ip, code, elapsedMs)
+			}
 			return false, nil, nil
 		}
 		if ctx.Err() != nil {
 			return false, nil, nil
 		}
+		if shouldLogICMPFailure(ip, true) {
+			log.Printf("[Monitor] ICMP target=%s exit=%d elapsed_ms=%d output=%q", ip, code, elapsedMs, detail)
+		}
 		return false, nil, fmt.Errorf("ICMP command unavailable")
 	}
 	online := strings.Contains(output, "ttl=") || strings.Contains(output, "bytes from") || strings.Contains(output, "1 received") || strings.Contains(output, "1 packets received") || rttRegex.MatchString(output) || strings.Contains(output, "time<") || strings.Contains(output, "zaman<")
 	if !online {
+		if shouldLogICMPFailure(ip, false) {
+			log.Printf("[Monitor] ICMP target=%s no reply (elapsed_ms=%d)", ip, elapsedMs)
+		}
 		return false, nil, nil
 	}
+	clearICMPFailure(ip)
 	rtt := parseRTT(output)
 	if rtt < 0 {
 		return true, nil, nil
