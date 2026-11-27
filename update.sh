@@ -12,12 +12,12 @@ SWAPPED=0
 cleanup() {
     result=$?
     if [ "$result" -ne 0 ] && [ "$STOPPED" = 1 ]; then
-        cp "$BACKUP_DIR/environment" "$INSTALL_DIR/.env"
+        if [ -f "$BACKUP_DIR/environment" ]; then cp "$BACKUP_DIR/environment" "$INSTALL_DIR/.env"; fi
         if [ "$SWAPPED" = 1 ]; then
             cp "$BACKUP_DIR/gnnwatchtower" "$INSTALL_DIR/gnnwatchtower.rollback"
             chmod 755 "$INSTALL_DIR/gnnwatchtower.rollback"
             mv -f "$INSTALL_DIR/gnnwatchtower.rollback" "$INSTALL_DIR/gnnwatchtower"
-            cp "$BACKUP_DIR/environment" "$INSTALL_DIR/.env"
+            if [ -f "$BACKUP_DIR/environment" ]; then cp "$BACKUP_DIR/environment" "$INSTALL_DIR/.env"; fi
             cp "$BACKUP_DIR/VERSION" "$INSTALL_DIR/VERSION" 2>/dev/null || true
             if [ -f "$BACKUP_DIR/security.conf" ]; then
                 cp "$BACKUP_DIR/security.conf" /etc/systemd/system/gnnwatchtower.service.d/security.conf
@@ -62,7 +62,7 @@ echo '[2/5] Mevcut ajanlarin imzali gecis guncellemesi hazirlaniyor.'
 AGENT_COUNT=0
 # Only an already TLS-enabled fleet can receive an automatic remote trust transition.
 # Unknown legacy HTTP trust must be repaired through the authenticated installer.
-if grep -Eq '^TLS_ENABLED=(true|1)$' "$INSTALL_DIR/.env"; then
+if [ -f "$INSTALL_DIR/.env" ] && grep -Eq '^TLS_ENABLED=(true|1)$' "$INSTALL_DIR/.env"; then
     AGENT_COUNT=$("$BUILD_DIR/bin/gnnwatchtower" -prepare-agent-migration -migration-db "$INSTALL_DIR/data/gnnwatchtower.db")
 else
     echo 'Eski HTTP ajanlari: sunucu guncellemesinden sonra paneldeki sertifika iceren kurulum komutunu yeniden calistirin.'
@@ -75,7 +75,7 @@ fi
 echo '[3/5] Servis durduruluyor ve tutarli yedek aliniyor.'
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
-cp "$INSTALL_DIR/.env" "$BACKUP_DIR/environment"
+if [ -f "$INSTALL_DIR/.env" ]; then cp "$INSTALL_DIR/.env" "$BACKUP_DIR/environment"; fi
 cp "$INSTALL_DIR/gnnwatchtower" "$BACKUP_DIR/gnnwatchtower"
 cp "$INSTALL_DIR/VERSION" "$BACKUP_DIR/VERSION" 2>/dev/null || true
 if [ -f /etc/systemd/system/gnnwatchtower.service.d/security.conf ]; then cp /etc/systemd/system/gnnwatchtower.service.d/security.conf "$BACKUP_DIR/security.conf"; fi

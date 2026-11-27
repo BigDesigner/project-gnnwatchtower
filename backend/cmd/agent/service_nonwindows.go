@@ -74,14 +74,22 @@ func handleServiceCommand(cmd, serverURL, token, enrollKey string) bool {
 }
 
 func installLinuxService(serverURL, token, enrollKey string) error {
-	if serverURL != "" {
-		saveServerURL(serverURL)
+	cleanURL := strings.TrimSpace(serverURL)
+	if u, err := url.Parse(cleanURL); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+		cleanURL = u.Scheme + "://" + u.Host
+	} else {
+		return fmt.Errorf("gecersiz sunucu URL adresi: %s", serverURL)
 	}
+	saveServerURL(cleanURL)
 	if token != "" {
-		_ = saveAgentKey(token)
+		if err := saveAgentKey(token); err != nil {
+			return fmt.Errorf("ajan anahtari kaydedilemedi: %w", err)
+		}
 	}
 	if enrollKey != "" {
-		_ = saveEnrollKey(enrollKey)
+		if err := saveEnrollKey(enrollKey); err != nil {
+			return fmt.Errorf("kayit anahtari kaydedilemedi: %w", err)
+		}
 	}
 	exePath, err := os.Executable()
 	if err != nil {
@@ -89,21 +97,30 @@ func installLinuxService(serverURL, token, enrollKey string) error {
 	}
 
 	installDir := "/opt/gnnwatchtower-agent"
-	_ = os.MkdirAll(installDir, 0755)
+	if err := os.MkdirAll(installDir, 0700); err != nil {
+		return fmt.Errorf("kurulum dizini olusturulamadi: %w", err)
+	}
 	targetExe := filepath.Join(installDir, "gnnwatchtower-agent")
 
 	if exePath != targetExe {
 		data, err := os.ReadFile(exePath)
-		if err == nil {
-			_ = os.WriteFile(targetExe, data, 0755)
+		if err != nil {
+			return fmt.Errorf("calisan ikili dosya okunamadi: %w", err)
+		}
+		// Write to temp file and rename atomically to avoid ETXTBSY on running binaries
+		tmpExe := targetExe + ".install.tmp"
+		if err := os.WriteFile(tmpExe, data, 0755); err != nil {
+			return fmt.Errorf("ikili dosya yazilamadi: %w", err)
+		}
+		if err := os.Rename(tmpExe, targetExe); err != nil {
+			_ = os.Remove(tmpExe)
+			return fmt.Errorf("ikili dosya yerlestirilemedi: %w", err)
 		}
 		exePath = targetExe
 	}
 
-	args := fmt.Sprintf("-server %s", serverURL)
-	if token != "" {
-		args += fmt.Sprintf(" -token %s", token)
-	}
+	// Never embed secret -token in world-readable systemd unit files; agent reads 0600 agent.key.
+	args := fmt.Sprintf("-server %s", cleanURL)
 
 	serviceContent := fmt.Sprintf(`[Unit]
 Description=GNNwatchtower Telemetry Agent
@@ -115,6 +132,7 @@ Type=simple
 ExecStart=%s %s
 Restart=always
 RestartSec=5s
+UMask=0077
 StandardOutput=journal
 StandardError=journal
 LimitNOFILE=65535

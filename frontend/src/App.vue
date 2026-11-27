@@ -38,6 +38,7 @@ const addOpen = ref(false);
 const editTarget = ref(null);
 const initialMode = ref("icmp");
 const classifyTarget = ref(null);
+const mobileSidebarOpen = ref(false);
 
 const gateway = ref(null);
 const gatewayLoading = ref(false);
@@ -145,6 +146,8 @@ watch(currentView, () => {
   addOpen.value = false;
   editTarget.value = null;
   chooserOpen.value = false;
+  mobileSidebarOpen.value = false;
+  searchQuery.value = filters[currentView.value]?.query || "";
 });
 
 watch(() => [filter.value.query, filter.value.status, filter.value.type], () => {
@@ -315,6 +318,7 @@ async function passwordChanged() {
   passwordForced.value = false;
   passwordOpen.value = false;
   await refresh();
+  checkGateway();
 }
 
 async function checkGateway() {
@@ -423,6 +427,7 @@ onUnmounted(() => {
       @open-settings="settingsOpen = true"
       @open-change-password="passwordOpen = true"
       @logout="api.logout()"
+      @toggle-sidebar="mobileSidebarOpen = !mobileSidebarOpen"
     />
 
     <!-- Left Navigation Rail -->
@@ -431,12 +436,14 @@ onUnmounted(() => {
       :counts="counts"
       :activeIncidentsCount="activeIncidents.length"
       :gateway="gateway"
+      :mobileOpen="mobileSidebarOpen"
       @select-view="navigate"
-      @open-settings="settingsOpen = true"
+      @open-settings="settingsOpen = true; mobileSidebarOpen = false"
+      @close-mobile="mobileSidebarOpen = false"
     />
 
     <!-- Main Content Area -->
-    <div class="pl-60 pt-14 flex-1 flex flex-col">
+    <div class="lg:pl-60 pt-14 flex-1 flex flex-col">
       <main class="p-6 lg:p-8 max-w-[1600px] w-full mx-auto flex flex-col gap-6 flex-1">
         <!-- Top Breadcrumb & Actions Bar -->
         <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#232936]">
@@ -501,7 +508,7 @@ onUnmounted(() => {
               class="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white transition-colors shadow-sm"
             >
               <span class="material-symbols-outlined text-[16px]">add</span>
-              <span>{{ currentView === 'websites' ? '+ Web Sitesi Ekle' : currentView === 'ip-devices' ? '+ IP Cihazı Ekle' : '+ Sunucu Ekle' }}</span>
+              <span>{{ currentView === 'websites' ? 'Web Sitesi Ekle' : currentView === 'ip-devices' ? 'IP Cihazı Ekle' : 'Sunucu Ekle' }}</span>
             </button>
           </div>
         </div>
@@ -832,17 +839,17 @@ onUnmounted(() => {
                 </button>
               </div>
 
-              <div v-if="gateway" class="flex items-center justify-between p-3 rounded bg-[#0c0e12] border border-[#232936] font-mono">
+              <div v-if="gateway && gateway.ip" class="flex items-center justify-between p-3 rounded bg-[#0c0e12] border border-[#232936] font-mono">
                 <div class="flex items-center gap-2">
-                  <span class="w-2 h-2 rounded-full" :class="gateway.status === 'online' ? 'bg-emerald-400' : 'bg-rose-400'"></span>
-                  <span class="text-white">{{ gateway.ip || '192.168.1.1' }}</span>
+                  <span class="w-2 h-2 rounded-full" :class="gateway.status === 'online' ? 'bg-emerald-400' : gateway.status === 'offline' ? 'bg-rose-400' : 'bg-slate-500'"></span>
+                  <span class="text-white">{{ gateway.ip }}</span>
                 </div>
-                <span :class="gateway.status === 'online' ? 'text-emerald-400 font-semibold' : 'text-rose-400'">
-                  {{ gateway.status === 'online' ? (gateway.latency_ms != null ? gateway.latency_ms + ' ms' : '< 1 ms') : 'Ulaşılamıyor' }}
+                <span :class="gateway.status === 'online' ? 'text-emerald-400 font-semibold' : gateway.status === 'offline' ? 'text-rose-400' : 'text-txt-muted'">
+                  {{ gateway.status === 'online' ? (gateway.latency_ms != null ? gateway.latency_ms + ' ms' : '< 1 ms') : gateway.status === 'offline' ? 'Ulaşılamıyor' : 'Doğrulanmadı' }}
                 </span>
               </div>
               <p v-else class="text-txt-muted text-[11px]">
-                {{ gatewayError || 'Ayarlar bölümünde tanımlı ağ geçidi IP adresine anlık işletim sistemi ICMP ping sorgusu gönderilir.' }}
+                {{ gatewayError || 'Sistem Ayarları bölümünden varsayılan ağ geçidi IP adresi tanımlandığında işletim sistemi ICMP ping sorgusu ile izlenir.' }}
               </p>
             </div>
 
@@ -1160,7 +1167,7 @@ onUnmounted(() => {
                 <h2 class="text-sm font-semibold text-white">Yedek Dosyasını İndir</h2>
               </div>
               <p class="text-txt-secondary leading-relaxed text-[11px]">
-                Sistem ayarları, bildirim kanalları, kayıtlı cihazlar, servis tanımları ve son 1000 olay günlüğü JSON formatında şifreli olarak dışa aktarılır. Ajan geçmişi disk tasarrufu gereği yedeğe dahil edilmez.
+                Sistem ayarları, bildirim kanalları, kayıtlı cihazlar, servis tanımları ve son 1000 olay günlüğü düz metin JSON formatında dışa aktarılır. Ajan metrik geçmişi disk tasarrufu gereği yedeğe dahil edilmez.
               </p>
               <div class="p-3 rounded bg-amber-500/10 border border-amber-500/20 text-amber-300 text-[11px] flex items-center gap-2 mt-1">
                 <span class="material-symbols-outlined text-[16px]">security</span>
@@ -1276,7 +1283,7 @@ onUnmounted(() => {
       @close="agentOpen = false" 
     />
     <AddDeviceModal 
-      v-if="addOpen && !loginOpen" 
+      v-if="addOpen && !loginOpen && !passwordForced" 
       :is-open="true" 
       :edit-device="editTarget" 
       :initial-mode="initialMode" 
@@ -1294,14 +1301,15 @@ onUnmounted(() => {
       v-if="settingsOpen" 
       :is-open="true" 
       @close="settingsOpen = false" 
-      @saved="refresh" 
+      @saved="refresh(); checkGateway()" 
     />
     <ChangePasswordModal 
       v-if="passwordOpen" 
       :is-open="true" 
       :forced="passwordForced" 
       @close="!passwordForced && (passwordOpen = false)" 
-      @password-changed="passwordChanged" 
+      @password-changed="passwordChanged"
+      @logout="api.logout()"
     />
     <LoginModal 
       v-if="loginOpen" 

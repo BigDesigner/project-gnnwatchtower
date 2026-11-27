@@ -35,29 +35,48 @@ func getLinuxRAM() float64 {
 	}
 	defer f.Close()
 
-	var total, avail float64
+	var total, avail, free, buffers, cached float64
+	hasAvail := false
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
 		if len(fields) < 2 {
 			continue
 		}
-		if fields[0] == "MemTotal:" {
+		switch fields[0] {
+		case "MemTotal:":
 			total, _ = strconv.ParseFloat(fields[1], 64)
-		} else if fields[0] == "MemAvailable:" {
+		case "MemAvailable:":
 			avail, _ = strconv.ParseFloat(fields[1], 64)
+			hasAvail = true
+		case "MemFree:":
+			free, _ = strconv.ParseFloat(fields[1], 64)
+		case "Buffers:":
+			buffers, _ = strconv.ParseFloat(fields[1], 64)
+		case "Cached:":
+			cached, _ = strconv.ParseFloat(fields[1], 64)
 		}
 	}
-	if total > 0 && avail > 0 {
-		return ((total - avail) / total) * 100.0
+	if !hasAvail {
+		avail = free + buffers + cached
+	}
+	if total > 0 && avail >= 0 {
+		pct := ((total - avail) / total) * 100.0
+		if pct < 0 {
+			return 0
+		}
+		if pct > 100 {
+			return 100
+		}
+		return pct
 	}
 	return 0
 }
 
-func getLinuxCPU() float64 {
+func readLinuxCPUSample() (uint64, uint64, bool) {
 	f, err := os.Open("/proc/stat")
 	if err != nil {
-		return 0
+		return 0, 0, false
 	}
 	defer f.Close()
 
@@ -74,34 +93,52 @@ func getLinuxCPU() float64 {
 					idle += val
 				}
 			}
-
-			if prevCpuTotal > 0 && total > prevCpuTotal {
-				diffTotal := float64(total - prevCpuTotal)
-				diffIdle := float64(idle - prevCpuIdle)
-				prevCpuTotal = total
-				prevCpuIdle = idle
-				if diffTotal > 0 {
-					pct := (1.0 - diffIdle/diffTotal) * 100.0
-					if pct < 0 {
-						pct = 0
-					}
-					if pct > 100 {
-						pct = 100
-					}
-					return pct
-				}
-			}
-			prevCpuTotal = total
-			prevCpuIdle = idle
-			return 0
+			return total, idle, true
 		}
 	}
+	return 0, 0, false
+}
+
+func getLinuxCPU() float64 {
+	if prevCpuTotal == 0 {
+		t1, i1, ok := readLinuxCPUSample()
+		if !ok {
+			return 0
+		}
+		prevCpuTotal = t1
+		prevCpuIdle = i1
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	total, idle, ok := readLinuxCPUSample()
+	if !ok {
+		return 0
+	}
+
+	if prevCpuTotal > 0 && total > prevCpuTotal {
+		diffTotal := float64(total - prevCpuTotal)
+		diffIdle := float64(idle - prevCpuIdle)
+		prevCpuTotal = total
+		prevCpuIdle = idle
+		if diffTotal > 0 {
+			pct := (1.0 - diffIdle/diffTotal) * 100.0
+			if pct < 0 {
+				pct = 0
+			}
+			if pct > 100 {
+				pct = 100
+			}
+			return pct
+		}
+	}
+	prevCpuTotal = total
+	prevCpuIdle = idle
 	return 0
 }
 
 func getLinuxDisk() float64 {
 	var stat syscall.Statfs_t
-	if err := syscall.Statfs("/", &stat); err != nil {
+	if err := syscall.Statfs("/", &stat); err != nil || stat.Bsize <= 0 {
 		return 0
 	}
 	total := stat.Blocks * uint64(stat.Bsize)

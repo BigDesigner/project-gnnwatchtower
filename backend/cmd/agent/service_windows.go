@@ -166,28 +166,47 @@ func handleServiceCommand(cmd, serverURL, token, enrollKey string) bool {
 }
 
 func installWindowsService(serverURL, token, enrollKey string) error {
-	if serverURL != "" {
-		saveServerURL(serverURL)
+	cleanURL := strings.TrimSpace(serverURL)
+	if u, err := url.Parse(cleanURL); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+		cleanURL = u.Scheme + "://" + u.Host
+	} else {
+		return fmt.Errorf("gecersiz sunucu URL adresi: %s", serverURL)
 	}
+	saveServerURL(cleanURL)
 	if token != "" {
-		_ = saveAgentKey(token)
+		if err := saveAgentKey(token); err != nil {
+			return fmt.Errorf("ajan anahtari kaydedilemedi: %w", err)
+		}
 	}
 	if enrollKey != "" {
-		_ = saveEnrollKey(enrollKey)
+		if err := saveEnrollKey(enrollKey); err != nil {
+			return fmt.Errorf("kayit anahtari kaydedilemedi: %w", err)
+		}
 	}
 	exePath, err := os.Executable()
 	if err != nil {
 		return err
 	}
 
-	installDir := filepath.Join(os.Getenv("ProgramFiles"), "GNNwatchtower-Agent")
-	_ = os.MkdirAll(installDir, 0755)
+	installDir := getAgentDir()
+	if err := os.MkdirAll(installDir, 0755); err != nil {
+		return fmt.Errorf("kurulum dizini olusturulamadi: %w", err)
+	}
 	targetExe := filepath.Join(installDir, "gnnwatchtower-agent.exe")
 
-	if strings.ToLower(exePath) != strings.ToLower(targetExe) {
+	if !strings.EqualFold(exePath, targetExe) {
 		data, err := os.ReadFile(exePath)
-		if err == nil {
-			_ = os.WriteFile(targetExe, data, 0755)
+		if err != nil {
+			return fmt.Errorf("calisan ikili dosya okunamadi: %w", err)
+		}
+		tmpExe := targetExe + ".install.tmp"
+		if err := os.WriteFile(tmpExe, data, 0755); err != nil {
+			return fmt.Errorf("hedef ikili dosya yazilamadi: %w", err)
+		}
+		_ = os.Remove(targetExe)
+		if err := os.Rename(tmpExe, targetExe); err != nil {
+			_ = os.Remove(tmpExe)
+			return fmt.Errorf("ikili dosya yerlestirilemedi: %w", err)
 		}
 		exePath = targetExe
 	}
@@ -204,10 +223,8 @@ func installWindowsService(serverURL, token, enrollKey string) error {
 		return fmt.Errorf("servis '%s' zaten sistemde kayitli", serviceName)
 	}
 
-	args := []string{"-server", serverURL}
-	if token != "" {
-		args = append(args, "-token", token)
-	}
+	// Never pass secret -token via ImagePath / process command line; agent reads ACL-protected agent.key.
+	args := []string{"-server", cleanURL}
 
 	cfg := mgr.Config{
 		DisplayName:      serviceDisplayName,
@@ -420,16 +437,14 @@ func saveServerURL(serverURL string) {
 }
 
 func syncServiceRegistryURL(targetURL string) {
-	if targetURL == "" || targetURL == "http://127.0.0.1:3800" || targetURL == "http://localhost:3800" {
+	if targetURL == "" || targetURL == "http://127.0.0.1:3800" || targetURL == "http://localhost:3800" || targetURL == "https://127.0.0.1:3800" || targetURL == "https://localhost:3800" {
 		return
 	}
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\`+serviceName, registry.SET_VALUE|registry.QUERY_VALUE)
 	if err == nil {
 		defer k.Close()
-		exePath, _ := os.Executable()
-		if exePath == "" {
-			exePath = filepath.Join(os.Getenv("ProgramFiles"), "GNNwatchtower-Agent", "gnnwatchtower-agent.exe")
-		}
+		// Always reference the canonical installed service binary, never a temporary/Downloads path.
+		exePath := filepath.Join(getAgentDir(), "gnnwatchtower-agent.exe")
 		newImagePath := fmt.Sprintf(`"%s" -server %s`, exePath, targetURL)
 		_ = k.SetStringValue("ImagePath", newImagePath)
 	}
@@ -506,11 +521,11 @@ func loadServerURLFromRegistry() string {
 		defer k.Close()
 		imagePath, _, err := k.GetStringValue("ImagePath")
 		if err == nil && imagePath != "" {
-			parts := strings.Split(imagePath, " ")
+			parts := strings.Fields(imagePath)
 			for i, p := range parts {
 				if p == "-server" && i+1 < len(parts) {
 					u := strings.Trim(parts[i+1], `"' `)
-					if strings.HasPrefix(u, "http") {
+					if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
 						return u
 					}
 				}
@@ -538,8 +553,9 @@ func applyOSUpgrade(updateFile, currentExe string) error {
 		return fmt.Errorf("new binary swap failed: %w", err)
 	}
 
-	// Step 3: Trigger service restart asynchronously
-	cmd := exec.Command("cmd.exe", "/C", "timeout /t 2 /nobreak > NUL & net stop GNNwatchtowerAgent & net start GNNwatchtowerAgent")
+	// Step 3: Trigger service restart asynchronously (avoid 'timeout' which fails without console stdin in Session 0)
+	restartCmd := fmt.Sprintf(`ping -n 3 127.0.0.1 > NUL & sc stop %s > NUL 2>&1 & ping -n 4 127.0.0.1 > NUL & sc start %s > NUL 2>&1`, serviceName, serviceName)
+	cmd := exec.Command("cmd.exe", "/C", restartCmd)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	_ = cmd.Start()
 

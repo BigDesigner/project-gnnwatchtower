@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"gnnwatchtower/internal/database"
@@ -31,6 +32,7 @@ func TestMonitoringAPIIsolation(t *testing.T) {
 		t.Helper()
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.TLS = &tls.ConnectionState{}
 		r.Header.Set("Content-Type", "application/json")
 		if token != "" {
 			r.Header.Set("Authorization", "Bearer "+token)
@@ -173,6 +175,7 @@ func TestPendingServerEnrollmentAndReenrollment(t *testing.T) {
 		body, _ := json.Marshal(map[string]string{"hostname": "Pending fixture", "local_ip": "192.0.2.88", "os_name": "Linux", "enrollment_key": key, "agent_token": token})
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "/api/agent/enroll", bytes.NewReader(body))
+		r.TLS = &tls.ConnectionState{}
 		r.Header.Set("Content-Type", "application/json")
 		router.ServeHTTP(w, r)
 		return w

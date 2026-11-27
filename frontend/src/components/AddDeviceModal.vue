@@ -64,7 +64,7 @@
             v-model.trim="draft.ip_address" 
             required 
             :maxlength="draft.monitoring_mode === 'website' ? 2048 : 45" 
-            :placeholder="draft.monitoring_mode === 'website' ? 'https://example.com' : '10.38.1.50'"
+            :placeholder="draft.monitoring_mode === 'website' ? 'https://example.com' : '192.0.2.50'"
             class="bg-[#0c0e12] border border-[#232936] rounded-md px-3 py-2 text-txt-primary font-mono focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 transition-all"
           />
           <small v-if="draft.monitoring_mode !== 'website'" class="text-[11px] text-txt-muted">

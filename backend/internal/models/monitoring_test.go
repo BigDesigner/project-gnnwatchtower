@@ -31,6 +31,15 @@ func TestMonitoringContract(t *testing.T) {
 			t.Fatal("appliance gained capabilities", kind)
 		}
 	}
+	// MAC address validation (boundary-conditions.md)
+	validMac := Device{Name: "S1", DeviceType: "linux", IPAddress: "192.0.2.12", MonitoringMode: ModeServer, MACAddress: "AA:BB:CC:DD:EE:FF"}
+	if err := NormalizeDevice(&validMac); err != nil {
+		t.Fatalf("valid MAC rejected: %v", err)
+	}
+	badMac := Device{Name: "S1", DeviceType: "linux", IPAddress: "192.0.2.12", MonitoringMode: ModeServer, MACAddress: "invalid-mac"}
+	if err := NormalizeDevice(&badMac); err == nil {
+		t.Fatal("invalid MAC accepted")
+	}
 }
 
 func TestFreshnessAndProfiles(t *testing.T) {

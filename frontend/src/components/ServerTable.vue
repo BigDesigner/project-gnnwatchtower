@@ -176,6 +176,9 @@
                   <span>{{ getUpgradeStatusLabel(d.agent_upgrade_status) }}</span>
                 </span>
               </div>
+              <span v-if="d.agent_upgrade_status === 'failed' && d.agent_upgrade_error" class="text-[10px] text-rose-400 max-w-[200px] truncate" :title="d.agent_upgrade_error">
+                {{ d.agent_upgrade_error }}
+              </span>
             </div>
           </td>
         </tr>

@@ -30,6 +30,7 @@ type Poller struct {
 }
 
 var GlobalPoller *Poller
+var sharedNetTransport = netpolicy.Transport()
 
 func StartPoller(interval time.Duration) *Poller {
 	p := &Poller{
@@ -115,7 +116,10 @@ func (p *Poller) checkSingleDevice(dev models.Device) {
 	}
 	safe := dev
 	if err = models.NormalizeDevice(&safe); err != nil || safe.MonitoringMode != dev.MonitoringMode {
-		_, _ = database.DB.Exec(`UPDATE devices SET status='unknown',last_checked_at=CURRENT_TIMESTAMP,last_probe_latency_ms=NULL,probe_error='Geçersiz hedef veya izleme politikası' WHERE id=?`, dev.ID)
+		_ = database.WithWriteLock(func() error {
+			_, _ = database.DB.Exec(`UPDATE devices SET status='unknown',last_checked_at=CURRENT_TIMESTAMP,last_probe_latency_ms=NULL,probe_error='Geçersiz hedef veya izleme politikası' WHERE id=?`, dev.ID)
+			return nil
+		})
 		return
 	}
 	var online bool
@@ -146,7 +150,10 @@ func (p *Poller) checkSingleDevice(dev models.Device) {
 		online, rtt, err = probe(dev.IPAddress, replyTimeout)
 	}
 	if err != nil {
-		_, _ = database.DB.Exec(`UPDATE devices SET status='unknown',last_checked_at=CURRENT_TIMESTAMP,last_probe_latency_ms=NULL,probe_error='Yerel ICMP kontrolü çalıştırılamadı' WHERE id=? AND monitoring_profile NOT IN ('paused','maintenance') AND monitoring_mode=? AND ip_address=?`, dev.ID, dev.MonitoringMode, dev.IPAddress)
+		_ = database.WithWriteLock(func() error {
+			_, _ = database.DB.Exec(`UPDATE devices SET status='unknown',last_checked_at=CURRENT_TIMESTAMP,last_probe_latency_ms=NULL,probe_error='Yerel ICMP kontrolü çalıştırılamadı' WHERE id=? AND monitoring_profile NOT IN ('paused','maintenance') AND monitoring_mode=? AND ip_address=?`, dev.ID, dev.MonitoringMode, dev.IPAddress)
+			return nil
+		})
 		return
 	}
 	status := "offline"
@@ -164,93 +171,87 @@ func (p *Poller) checkSingleDevice(dev models.Device) {
 
 // A completed observation and its incident transition commit atomically.
 func (p *Poller) recordObservation(dev models.Device, status string, rtt *float64, httpResult string) error {
-	p.mu.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			p.mu.Unlock()
-		}
-	}()
-	tx, err := database.DB.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var previous, mode, profile, address, previousProbeNote string
-	if err = tx.QueryRow(`SELECT status,monitoring_mode,monitoring_profile,ip_address,probe_error FROM devices WHERE id=?`, dev.ID).Scan(&previous, &mode, &profile, &address, &previousProbeNote); err != nil {
-		return err
-	}
-	if mode != dev.MonitoringMode || address != dev.IPAddress || profile == "paused" || profile == "maintenance" {
-		return nil
-	}
-	observedOnline := status == "online"
-	probeNote := ""
-	// A recent authenticated report proves reachability even if one ICMP reply is lost.
-	// Recheck inside the transaction so a concurrent heartbeat cannot be overwritten.
-	if status == "offline" && mode == models.ModeServer {
-		var installed bool
-		var reported sql.NullTime
-		if err = tx.QueryRow(`SELECT d.is_agent_installed,m.recorded_at FROM devices d LEFT JOIN system_metrics m ON m.id=(SELECT MAX(id) FROM system_metrics WHERE device_id=d.id) WHERE d.id=?`, dev.ID).Scan(&installed, &reported); err != nil {
+	var event, mode string
+	var incidentID int
+	err := database.WithWriteLock(func() error {
+		tx, err := database.DB.Begin()
+		if err != nil {
 			return err
 		}
-		if installed && reported.Valid && time.Since(reported.Time) >= -30*time.Second && time.Since(reported.Time) <= 90*time.Second {
-			status = "online"
-			rtt = nil
-			probeNote = "ICMP yanıtı yok; güncel ajan raporu var"
+		defer tx.Rollback()
+		var previous, profile, address, previousProbeNote string
+		if err = tx.QueryRow(`SELECT status,monitoring_mode,monitoring_profile,ip_address,probe_error FROM devices WHERE id=?`, dev.ID).Scan(&previous, &mode, &profile, &address, &previousProbeNote); err != nil {
+			return err
 		}
-	}
-	// Confirm three scheduled failures without extra packets or protocol fallback.
-	const pendingICMP = "ICMP yanıtı alınamadı; doğrulama bekleniyor"
-	const secondICMP = "ICMP yanıtı alınamadı (2/3); doğrulama bekleniyor"
-	if status == "offline" && mode == models.ModeICMP && previous != "offline" {
-		if previous != "unknown" || previousProbeNote != secondICMP {
-			status = "unknown"
-			probeNote = pendingICMP
-			if previous == "unknown" && previousProbeNote == pendingICMP {
-				probeNote = secondICMP
+		if mode != dev.MonitoringMode || address != dev.IPAddress || profile == "paused" || profile == "maintenance" {
+			return nil
+		}
+		observedOnline := status == "online"
+		probeNote := ""
+		// A recent authenticated report proves reachability even if one ICMP reply is lost.
+		// Recheck inside the transaction so a concurrent heartbeat cannot be overwritten.
+		if status == "offline" && mode == models.ModeServer {
+			var installed bool
+			var reported sql.NullTime
+			if err = tx.QueryRow(`SELECT d.is_agent_installed,m.recorded_at FROM devices d LEFT JOIN system_metrics m ON m.id=(SELECT MAX(id) FROM system_metrics WHERE device_id=d.id) WHERE d.id=?`, dev.ID).Scan(&installed, &reported); err != nil {
+				return err
 			}
-			rtt = nil
+			if installed && reported.Valid && time.Since(reported.Time) >= -30*time.Second && time.Since(reported.Time) <= 90*time.Second {
+				status = "online"
+				rtt = nil
+				probeNote = "ICMP yanıtı yok; güncel ajan raporu var"
+			}
 		}
-	}
-	response := 0
-	if rtt != nil {
-		response = int(*rtt)
-	}
-	_, err = tx.Exec(`UPDATE devices SET status=?,last_checked_at=CURRENT_TIMESTAMP,last_probe_latency_ms=?,probe_error=?,http_result=?,response_time_ms=?,last_seen_at=CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE last_seen_at END,last_status_change_at=CASE WHEN status!=? THEN CURRENT_TIMESTAMP ELSE last_status_change_at END,updated_at=CURRENT_TIMESTAMP WHERE id=?`, status, rtt, probeNote, httpResult, response, observedOnline, status, dev.ID)
-	if err != nil {
-		return err
-	}
-	event := ""
-	incidentID := 0
-	if status == "offline" && previous != "offline" {
-		var count int
-		if err = tx.QueryRow(`SELECT COUNT(*) FROM downtime_incidents WHERE device_id=? AND resolved_at IS NULL`, dev.ID).Scan(&count); err != nil {
+		// Confirm three scheduled failures without extra packets or protocol fallback.
+		const pendingICMP = "ICMP yanıtı alınamadı; doğrulama bekleniyor"
+		const secondICMP = "ICMP yanıtı alınamadı (2/3); doğrulama bekleniyor"
+		if status == "offline" && mode == models.ModeICMP && previous != "offline" {
+			if previous != "unknown" || previousProbeNote != secondICMP {
+				status = "unknown"
+				probeNote = pendingICMP
+				if previous == "unknown" && previousProbeNote == pendingICMP {
+					probeNote = secondICMP
+				}
+				rtt = nil
+			}
+		}
+		response := 0
+		if rtt != nil {
+			response = int(*rtt)
+		}
+		_, err = tx.Exec(`UPDATE devices SET status=?,last_checked_at=CURRENT_TIMESTAMP,last_probe_latency_ms=?,probe_error=?,http_result=?,response_time_ms=?,last_seen_at=CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE last_seen_at END,last_status_change_at=CASE WHEN status!=? THEN CURRENT_TIMESTAMP ELSE last_status_change_at END,updated_at=CURRENT_TIMESTAMP WHERE id=?`, status, rtt, probeNote, httpResult, response, observedOnline, status, dev.ID)
+		if err != nil {
 			return err
 		}
-		if count == 0 {
-			res, e := tx.Exec(`INSERT INTO downtime_incidents(device_id,started_at,classified_cause,auto_detection_hypothesis) VALUES(?,CURRENT_TIMESTAMP,'unclassified','İzleme yöntemiyle yanıt alınamadı; güç durumu doğrulanmadı')`, dev.ID)
+		if status == "offline" && previous != "offline" {
+			var count int
+			if err = tx.QueryRow(`SELECT COUNT(*) FROM downtime_incidents WHERE device_id=? AND resolved_at IS NULL`, dev.ID).Scan(&count); err != nil {
+				return err
+			}
+			if count == 0 {
+				res, e := tx.Exec(`INSERT INTO downtime_incidents(device_id,started_at,classified_cause,auto_detection_hypothesis) VALUES(?,CURRENT_TIMESTAMP,'unclassified','İzleme yöntemiyle yanıt alınamadı; güç durumu doğrulanmadı')`, dev.ID)
+				if e != nil {
+					return e
+				}
+				id, _ := res.LastInsertId()
+				incidentID = int(id)
+				event = "DOWNTIME"
+			}
+		} else if status == "online" {
+			res, e := tx.Exec(`UPDATE downtime_incidents SET resolved_at=CURRENT_TIMESTAMP,duration_seconds=MAX(0,CAST(strftime('%s','now')-strftime('%s',started_at) AS INTEGER)) WHERE device_id=? AND resolved_at IS NULL`, dev.ID)
 			if e != nil {
 				return e
 			}
-			id, _ := res.LastInsertId()
-			incidentID = int(id)
-			event = "DOWNTIME"
+			n, _ := res.RowsAffected()
+			if n > 0 {
+				event = "RECOVERY"
+			}
 		}
-	} else if status == "online" {
-		res, e := tx.Exec(`UPDATE downtime_incidents SET resolved_at=CURRENT_TIMESTAMP,duration_seconds=MAX(0,CAST(strftime('%s','now')-strftime('%s',started_at) AS INTEGER)) WHERE device_id=? AND resolved_at IS NULL`, dev.ID)
-		if e != nil {
-			return e
-		}
-		n, _ := res.RowsAffected()
-		if n > 0 {
-			event = "RECOVERY"
-		}
-	}
-	if err = tx.Commit(); err != nil {
+		return tx.Commit()
+	})
+	if err != nil {
 		return err
 	}
-	p.mu.Unlock()
-	locked = false
 	if event != "" {
 		if p.notify != nil {
 			p.notify(dev.Name, dev.IPAddress, event, "Erişilebilirlik durumu değişti")
@@ -314,7 +315,7 @@ func checkWebsiteReachability(targetURL string, timeout time.Duration) (bool, fl
 	}
 
 	client := &http.Client{
-		Transport: netpolicy.Transport(),
+		Transport: sharedNetTransport,
 		Timeout:   timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
@@ -396,9 +397,9 @@ func checkSingleService(s models.ServiceMonitored, ip string) {
 			respTime = int(time.Since(startTime).Milliseconds())
 		}
 	case "http":
-		url := fmt.Sprintf("http://%s:%d%s", ip, s.TargetPort, s.TargetPath)
-		client := http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		resp, err := client.Get(url)
+		targetURL := fmt.Sprintf("http://%s%s", net.JoinHostPort(ip, strconv.Itoa(s.TargetPort)), s.TargetPath)
+		client := http.Client{Transport: sharedNetTransport, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		resp, err := client.Get(targetURL)
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == s.ExpectedStatusCode || (s.ExpectedStatusCode == 0 && resp.StatusCode >= 200 && resp.StatusCode < 400) {
@@ -410,9 +411,12 @@ func checkSingleService(s models.ServiceMonitored, ip string) {
 		}
 	}
 
-	_, _ = database.DB.Exec(`
-		UPDATE services_monitored 
-		SET status = $1, response_time_ms = $2, last_check_at = CURRENT_TIMESTAMP 
-		WHERE id = $3
-	`, serviceStatus, respTime, s.ID)
+	_ = database.WithWriteLock(func() error {
+		_, _ = database.DB.Exec(`
+			UPDATE services_monitored 
+			SET status = $1, response_time_ms = $2, last_check_at = CURRENT_TIMESTAMP 
+			WHERE id = $3
+		`, serviceStatus, respTime, s.ID)
+		return nil
+	})
 }

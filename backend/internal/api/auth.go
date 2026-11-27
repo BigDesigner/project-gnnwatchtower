@@ -182,14 +182,20 @@ func Login(c *gin.Context) {
 	if !strings.HasPrefix(storedHash, "$2a$") && !strings.HasPrefix(storedHash, "$2b$") && !strings.HasPrefix(storedHash, "$2y$") {
 		newBcryptHash, hErr := database.HashPassword(input.Password)
 		if hErr == nil {
-			_, _ = database.DB.Exec("UPDATE users SET password_hash = $1 WHERE id = $2", newBcryptHash, id)
+			_ = database.WithWriteLock(func() error {
+				_, err := database.DB.Exec("UPDATE users SET password_hash = $1 WHERE id = $2", newBcryptHash, id)
+				return err
+			})
 		}
 	}
 
 	// If password was default 'admin', ensure must_change_password = 1
 	if input.Password == "admin" {
 		mustChange = 1
-		_, _ = database.DB.Exec("UPDATE users SET must_change_password = 1 WHERE id = $1", id)
+		_ = database.WithWriteLock(func() error {
+			_, err := database.DB.Exec("UPDATE users SET must_change_password = 1 WHERE id = $1", id)
+			return err
+		})
 	}
 
 	// Generate session token
@@ -306,7 +312,10 @@ func ChangePassword(c *gin.Context) {
 		return
 	}
 
-	_, err = database.DB.Exec("UPDATE users SET password_hash = $1, must_change_password = 0 WHERE id = $2", newHash, id)
+	err = database.WithWriteLock(func() error {
+		_, execErr := database.DB.Exec("UPDATE users SET password_hash = $1, must_change_password = 0 WHERE id = $2", newHash, id)
+		return execErr
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Şifre güncellenemedi"})
 		return
@@ -367,10 +376,10 @@ func AuthMiddleware() gin.HandlerFunc {
 		c.Set("token", token)
 		c.Set("must_change_password", sess.MustChangePassword)
 
-		// If user is required to change password, reject access to general APIs
+		// If user is required to change password, reject access to general APIs (but permit logout)
 		if sess.MustChangePassword {
 			path := c.Request.URL.Path
-			if path != "/api/auth/change-password" && path != "/api/auth/me" {
+			if path != "/api/auth/change-password" && path != "/api/auth/me" && path != "/api/auth/logout" {
 				c.JSON(http.StatusForbidden, gin.H{
 					"error":                "Zorunlu güvenlik güncellemesi: Devam etmeden önce varsayılan parolanızı değiştirmelisiniz.",
 					"must_change_password": true,

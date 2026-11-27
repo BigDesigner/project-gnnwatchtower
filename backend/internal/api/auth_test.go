@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,7 +90,14 @@ func TestMandatoryPasswordChangeFlow(t *testing.T) {
 	}
 
 	// 1. Login with initial admin credentials
-	loginBody := bytes.NewBufferString(`{"username":"admin","password":"admin"}`)
+	pwBytes, err := os.ReadFile(database.BootstrapPasswordPath)
+	if err != nil {
+		t.Fatalf("failed reading bootstrap password: %v", err)
+	}
+	defer os.Remove(database.BootstrapPasswordPath)
+	initialPassword := strings.TrimSpace(string(pwBytes))
+
+	loginBody := bytes.NewBufferString(fmt.Sprintf(`{"username":"admin","password":%q}`, initialPassword))
 	w := httptest.NewRecorder()
 	req, _ := http.NewRequest("POST", "/api/auth/login", loginBody)
 	req.Header.Set("Content-Type", "application/json")
@@ -133,7 +142,7 @@ func TestMandatoryPasswordChangeFlow(t *testing.T) {
 
 	// 4. Attempting to change to 'admin' again must be rejected with 400
 	w = httptest.NewRecorder()
-	req, _ = http.NewRequest("POST", "/api/auth/change-password", bytes.NewBufferString(`{"current_password":"admin","new_password":"admin"}`))
+	req, _ = http.NewRequest("POST", "/api/auth/change-password", bytes.NewBufferString(fmt.Sprintf(`{"current_password":%q,"new_password":"admin"}`, initialPassword)))
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)
@@ -144,7 +153,7 @@ func TestMandatoryPasswordChangeFlow(t *testing.T) {
 
 	// 5. Change password to secure password
 	w = httptest.NewRecorder()
-	req, _ = http.NewRequest("POST", "/api/auth/change-password", bytes.NewBufferString(`{"current_password":"admin","new_password":"SecurePassword123!"}`))
+	req, _ = http.NewRequest("POST", "/api/auth/change-password", bytes.NewBufferString(fmt.Sprintf(`{"current_password":%q,"new_password":"SecurePassword123!"}`, initialPassword)))
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)

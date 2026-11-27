@@ -63,20 +63,18 @@
           <!-- HTTP Durumu -->
           <td class="py-3 px-3 text-center">
             <span 
-              v-if="d.operator_notes"
+              v-if="d.http_result"
               class="px-2 py-0.5 rounded text-[11px] font-mono border"
-              :class="d.status === 'online' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : 'bg-rose-500/10 text-rose-400 border-rose-500/20'"
+              :class="observation(d, now) === 'online' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : 'bg-rose-500/10 text-rose-400 border-rose-500/20'"
             >
-              {{ d.operator_notes }}
+              {{ d.http_result }}
             </span>
-            <span v-else class="text-txt-muted font-mono text-[11px]">
-              {{ d.status === 'online' ? 'HTTP 200' : '—' }}
-            </span>
+            <span v-else class="text-txt-muted font-mono text-[11px]">—</span>
           </td>
 
           <!-- Yanıt Süresi -->
           <td class="py-3 px-3 text-right font-mono">
-            <span v-if="typeof d.last_probe_latency_ms === 'number' && d.status === 'online'" class="text-txt-primary">
+            <span v-if="typeof d.last_probe_latency_ms === 'number' && observation(d, now) === 'online'" class="text-txt-primary">
               {{ d.last_probe_latency_ms.toFixed(1) }} ms
             </span>
             <span v-else class="text-txt-muted">—</span>
@@ -116,7 +114,7 @@
 <script setup>
 import DeviceStatus from "./DeviceStatus.vue";
 import DeviceActions from "./DeviceActions.vue";
-import { dateTime } from "../devicePolicy";
+import { dateTime, observation } from "../devicePolicy";
 
 defineProps({ 
   now: Number, 

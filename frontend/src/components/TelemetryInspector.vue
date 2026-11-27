@@ -93,6 +93,31 @@
       </div>
     </div>
 
+    <!-- Upgrade Error Banner (if failed) -->
+    <div v-if="device.agent_upgrade_status === 'failed' && device.agent_upgrade_error" class="p-3 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-300 text-[11px] flex items-start gap-2">
+      <span class="material-symbols-outlined text-[16px] text-rose-400 shrink-0 mt-0.5">error</span>
+      <div>
+        <span class="font-semibold text-rose-200">Son Ajan Güncellemesi Başarısız:</span>
+        {{ device.agent_upgrade_error }}
+      </div>
+    </div>
+
+    <!-- Network & Temperature Strip (when available) -->
+    <div v-if="telemetryCurrent(device, now) && (typeof device.latest_net_rx === 'number' || typeof device.latest_net_tx === 'number' || typeof device.latest_temp === 'number')" class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[11px]">
+      <div class="px-3 py-2 rounded bg-[#0c0e12] border border-[#232936] flex items-center justify-between font-mono">
+        <span class="text-txt-muted">Ağ İndirme (Rx)</span>
+        <span class="text-cyan-400">{{ typeof device.latest_net_rx === 'number' ? device.latest_net_rx.toFixed(1) + ' KB/s' : '—' }}</span>
+      </div>
+      <div class="px-3 py-2 rounded bg-[#0c0e12] border border-[#232936] flex items-center justify-between font-mono">
+        <span class="text-txt-muted">Ağ Yükleme (Tx)</span>
+        <span class="text-blue-400">{{ typeof device.latest_net_tx === 'number' ? device.latest_net_tx.toFixed(1) + ' KB/s' : '—' }}</span>
+      </div>
+      <div class="px-3 py-2 rounded bg-[#0c0e12] border border-[#232936] flex items-center justify-between font-mono">
+        <span class="text-txt-muted">Sıcaklık</span>
+        <span :class="device.latest_temp >= 80 ? 'text-rose-400' : 'text-txt-primary'">{{ typeof device.latest_temp === 'number' && device.latest_temp > 0 ? device.latest_temp.toFixed(1) + ' °C' : '—' }}</span>
+      </div>
+    </div>
+
     <!-- Data Veracity Note -->
     <div class="text-[11px] text-txt-muted flex items-center gap-1.5 bg-[#0c0e12]/60 px-3 py-2 rounded border border-[#232936]">
       <span class="material-symbols-outlined text-[14px] text-txt-secondary">info</span>
@@ -121,7 +146,8 @@
             <div class="flex flex-col">
               <span class="font-medium text-txt-primary">{{ s.name }}</span>
               <span class="text-[10px] font-mono text-txt-muted">
-                {{ s.check_type || 'TCP' }}: {{ s.target_port }}
+                {{ s.check_type || 'tcp_port' }}:{{ s.target_port }}{{ s.check_type === 'http' && s.target_path ? s.target_path : '' }}
+                <span v-if="s.status === 'online' && s.response_time_ms > 0"> · {{ s.response_time_ms }} ms</span>
               </span>
             </div>
           </div>
@@ -163,6 +189,12 @@
           <option value="tcp_port">TCP Port</option>
           <option value="http">HTTP Sağlık</option>
         </select>
+        <input 
+          v-if="serviceType === 'http'"
+          v-model.trim="servicePath" 
+          placeholder="Yol (örn: /health)" 
+          class="bg-[#141820] border border-[#232936] rounded px-2.5 py-1 text-xs font-mono text-txt-primary placeholder-txt-muted focus:outline-none focus:border-blue-500 w-36"
+        />
         <button 
           type="submit" 
           :disabled="busy"
@@ -185,17 +217,17 @@
               <th class="py-2 px-3 text-center">CPU</th>
               <th class="py-2 px-3 text-center">Bellek</th>
               <th class="py-2 px-3 text-center">Disk</th>
-              <th class="py-2 px-3 text-right">Durum</th>
+              <th class="py-2 px-3 text-right">Ağ (↓ / ↑ KB/s)</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-[#1e2533]">
             <tr v-for="(m, idx) in metrics.slice(0, 10)" :key="idx" class="hover:bg-[#181e28]">
-              <td class="py-2 px-3 font-mono text-txt-secondary">{{ dateTime(m.timestamp || m.created_at) }}</td>
-              <td class="py-2 px-3 text-center font-mono" :class="getTextColor(m.cpu_usage)">{{ m.cpu_usage != null ? m.cpu_usage.toFixed(1) + '%' : '—' }}</td>
-              <td class="py-2 px-3 text-center font-mono" :class="getTextColor(m.ram_usage)">{{ m.ram_usage != null ? m.ram_usage.toFixed(1) + '%' : '—' }}</td>
-              <td class="py-2 px-3 text-center font-mono" :class="getTextColor(m.disk_usage)">{{ m.disk_usage != null ? m.disk_usage.toFixed(1) + '%' : '—' }}</td>
-              <td class="py-2 px-3 text-right">
-                <span class="text-emerald-400 text-[11px]">Raporlandı</span>
+              <td class="py-2 px-3 font-mono text-txt-secondary">{{ dateTime(m.recorded_at || m.timestamp || m.created_at) }}</td>
+              <td class="py-2 px-3 text-center font-mono" :class="getTextColor(m.cpu ?? m.cpu_usage)">{{ (m.cpu ?? m.cpu_usage) != null ? Number(m.cpu ?? m.cpu_usage).toFixed(1) + '%' : '—' }}</td>
+              <td class="py-2 px-3 text-center font-mono" :class="getTextColor(m.ram ?? m.ram_usage)">{{ (m.ram ?? m.ram_usage) != null ? Number(m.ram ?? m.ram_usage).toFixed(1) + '%' : '—' }}</td>
+              <td class="py-2 px-3 text-center font-mono" :class="getTextColor(m.disk ?? m.disk_usage)">{{ (m.disk ?? m.disk_usage) != null ? Number(m.disk ?? m.disk_usage).toFixed(1) + '%' : '—' }}</td>
+              <td class="py-2 px-3 text-right font-mono text-txt-secondary">
+                {{ m.net_rx != null || m.net_tx != null ? `${Number(m.net_rx || 0).toFixed(1)} / ${Number(m.net_tx || 0).toFixed(1)}` : '—' }}
               </td>
             </tr>
           </tbody>

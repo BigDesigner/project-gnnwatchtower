@@ -9,6 +9,7 @@ credentials/
 *.crt
 *.pfx
 *.p12
+*initial_admin_password.txt
 
 # SQLite Veritabanı ve Çalışma Zamanı Verileri (Müşteri & Ağ Bilgileri)
 data/

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,20 +35,31 @@ func EvaluateSimultaneousOutages(triggerDeviceID int, incidentID int) {
 		return
 	}
 
-	// If 3 or more devices failed simultaneously, classify as power outage / core switch failure
-	if count >= 3 {
-		log.Printf("[Incident Engine] Simultaneous failure detected: %d devices down together. Classifying as power outage.", count)
+	threshold := 3
+	var thresholdStr string
+	if err := database.DB.QueryRow("SELECT value FROM system_settings WHERE key = 'power_outage_threshold_count'").Scan(&thresholdStr); err == nil {
+		if parsed, convErr := strconv.Atoi(strings.TrimSpace(thresholdStr)); convErr == nil && parsed >= 2 {
+			threshold = parsed
+		}
+	}
 
-		hypothesis := fmt.Sprintf("Toplu Kesinti Korelasyonu: %d cihaz ayni anda kesintiye ugradi (Olası Elektrik Kesintisi veya Switch Arızası)", count)
+	// If threshold or more devices failed simultaneously, classify as power outage / core switch failure
+	if count >= threshold {
+		log.Printf("[Incident Engine] Simultaneous failure detected: %d devices down together (threshold=%d). Classifying as power outage.", count, threshold)
 
-		_, _ = database.DB.Exec(`
-			UPDATE downtime_incidents
-			SET classified_cause = 'power_outage',
-			    auto_detection_hypothesis = $1
-			WHERE started_at >= datetime('now', '-90 seconds')
-			  AND resolved_at IS NULL
-			  AND classified_cause = 'unclassified'
-		`, hypothesis)
+		hypothesis := fmt.Sprintf("Toplu Kesinti Korelasyonu: %d cihaz aynı anda kesintiye uğradı (Olası Elektrik Kesintisi veya Switch Arızası)", count)
+
+		_ = database.WithWriteLock(func() error {
+			_, _ = database.DB.Exec(`
+				UPDATE downtime_incidents
+				SET classified_cause = 'power_outage',
+				    auto_detection_hypothesis = $1
+				WHERE started_at >= datetime('now', '-90 seconds')
+				  AND resolved_at IS NULL
+				  AND classified_cause = 'unclassified'
+			`, hypothesis)
+			return nil
+		})
 	}
 }
 

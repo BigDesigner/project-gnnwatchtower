@@ -1,6 +1,16 @@
 <template>
   <header class="fixed top-0 left-0 right-0 z-40 h-14 bg-[#0c0e12]/95 backdrop-blur border-b border-[#232936] flex items-center justify-between px-4 lg:px-6 select-none">
-    <div class="flex items-center gap-4 lg:gap-6">
+    <div class="flex items-center gap-3 lg:gap-6">
+      <!-- Mobile Sidebar Toggle -->
+      <button
+        type="button"
+        @click="$emit('toggle-sidebar')"
+        class="lg:hidden p-1.5 rounded text-txt-muted hover:text-white hover:bg-[#141820] transition-colors"
+        aria-label="Menüyü Aç/Kapat"
+      >
+        <span class="material-symbols-outlined text-[20px]">menu</span>
+      </button>
+
       <!-- Brand Logo -->
       <a href="#" @click.prevent class="flex items-center gap-2.5 group">
         <div class="w-7 h-7 rounded-lg bg-blue-600/15 border border-blue-500/30 flex items-center justify-center text-blue-400 group-hover:border-blue-400 transition-colors shadow-sm">
@@ -15,14 +25,14 @@
       <!-- Live Cluster Telemetry Strip -->
       <div class="hidden md:flex items-center gap-3.5 text-xs text-txt-secondary">
         <!-- Fleet Status -->
-        <span class="flex items-center gap-1.5" :title="'Aktif cihaz oranı: ' + (stats?.online_devices || 0) + ' / ' + (stats?.total_devices || 0)">
+        <span class="flex items-center gap-1.5" :title="'Aktif cihaz oranı: ' + onlineCount + ' / ' + (stats?.total_devices || 0)">
           <span 
             class="w-2 h-2 rounded-full" 
-            :class="(stats?.online_devices || 0) > 0 ? 'bg-emerald-500 led-pulse-emerald' : 'bg-slate-500'"
+            :class="onlineCount > 0 ? 'bg-emerald-500 led-pulse-emerald' : 'bg-slate-500'"
           ></span>
           <span v-if="(stats?.total_devices || 0) > 0">
             Filo <strong class="text-txt-primary font-mono">{{ stats.total_devices }}</strong> Düğüm 
-            (<span class="text-emerald-400 font-mono">{{ stats.online_devices }}</span> Aktif)
+            (<span class="text-emerald-400 font-mono">{{ onlineCount }}</span> Aktif)
           </span>
           <span v-else class="text-txt-muted">
             0 Düğüm Kayıtlı
@@ -32,14 +42,14 @@
         <span class="text-[#232936]">•</span>
 
         <!-- Gateway Telemetry -->
-        <span class="flex items-center gap-1.5" :title="'Ağ Geçidi IP: ' + (gateway?.ip || '192.168.1.1')">
+        <span class="flex items-center gap-1.5" :title="gateway?.ip ? 'Ağ Geçidi IP: ' + gateway.ip : 'Ağ geçidi ayarlarda tanımlanmadı'">
           <span 
             class="w-2 h-2 rounded-full" 
-            :class="gateway?.status === 'online' ? 'bg-emerald-400' : 'bg-rose-400'"
+            :class="gateway?.status === 'online' ? 'bg-emerald-400' : gateway?.status === 'offline' ? 'bg-rose-400' : 'bg-slate-500'"
           ></span>
           <span>Ağ Geçidi:</span>
           <strong class="font-mono text-txt-primary font-normal">
-            {{ gateway?.status === 'online' ? (gateway.latency_ms != null ? gateway.latency_ms + ' ms' : '< 1 ms') : 'Ulaşılamıyor' }}
+            {{ gateway?.status === 'online' ? (gateway.latency_ms != null ? gateway.latency_ms + ' ms' : '< 1 ms') : gateway?.status === 'offline' ? 'Ulaşılamıyor' : 'Tanımsız' }}
           </strong>
         </span>
 
@@ -49,7 +59,7 @@
         <span class="flex items-center gap-1.5">
           <span class="text-txt-muted">Erişilebilirlik:</span>
           <strong class="font-mono text-emerald-400 font-normal">
-            {{ reachability ? reachability : '%100.0' }}
+            {{ reachability || '—' }}
           </strong>
         </span>
 
@@ -66,17 +76,27 @@
     <!-- Right Controls: Search, Add Device, Notifications & Profile -->
     <div class="flex items-center gap-2.5">
       <!-- Search Input -->
-      <div class="relative w-44 lg:w-60">
+      <div class="relative w-36 sm:w-44 lg:w-60">
         <span class="material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 text-txt-muted text-[15px]">search</span>
         <input 
           :value="searchQuery" 
           @input="$emit('update:searchQuery', $event.target.value)"
+          @keydown.escape="$emit('update:searchQuery', '')"
           ref="searchInput"
           class="w-full bg-[#141820] border border-[#232936] rounded-md pl-8 pr-9 py-1.5 text-xs text-txt-primary placeholder-txt-muted focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 transition-all" 
           placeholder="Cihaz veya IP ara..." 
           type="text"
         />
-        <kbd class="absolute right-2 top-1/2 -translate-y-1/2 text-[9px] text-txt-muted font-mono bg-[#1c222e] px-1 py-0.2 rounded border border-[#283142]">⌘K</kbd>
+        <button
+          v-if="searchQuery"
+          type="button"
+          @click="$emit('update:searchQuery', '')"
+          class="absolute right-2 top-1/2 -translate-y-1/2 text-txt-muted hover:text-white"
+          aria-label="Aramayı Temizle"
+        >
+          <span class="material-symbols-outlined text-[14px]">close</span>
+        </button>
+        <kbd v-else class="absolute right-2 top-1/2 -translate-y-1/2 text-[9px] text-txt-muted font-mono bg-[#1c222e] px-1 py-0.2 rounded border border-[#283142]">⌘K</kbd>
       </div>
 
       <!-- Quick Add Device Button -->
@@ -117,9 +137,12 @@
         </button>
 
         <!-- Operator User Menu -->
-        <div class="relative">
+        <div class="relative" ref="userMenuRef">
           <button 
+            type="button"
             @click="isUserMenuOpen = !isUserMenuOpen"
+            :aria-expanded="isUserMenuOpen"
+            aria-haspopup="menu"
             class="flex items-center gap-2 ml-1 pl-2 border-l border-[#232936] hover:opacity-85 transition-opacity"
             title="Kullanıcı Menüsü"
           >
@@ -168,10 +191,10 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { APP_VERSION } from '../version'
 
-defineProps({
+const props = defineProps({
   stats: {
     type: Object,
     default: () => ({})
@@ -209,24 +232,37 @@ defineEmits([
   'add-device',
   'open-settings', 
   'open-change-password', 
-  'logout'
+  'logout',
+  'toggle-sidebar'
 ])
 
+const onlineCount = computed(() => props.stats?.status_counts?.online ?? props.stats?.online_devices ?? 0)
 const isUserMenuOpen = ref(false)
 const searchInput = ref(null)
+const userMenuRef = ref(null)
 
 const handleKeydown = (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault()
     searchInput.value?.focus()
+  } else if (e.key === 'Escape' && isUserMenuOpen.value) {
+    isUserMenuOpen.value = false
+  }
+}
+
+const handleOutsideClick = (e) => {
+  if (isUserMenuOpen.value && userMenuRef.value && !userMenuRef.value.contains(e.target)) {
+    isUserMenuOpen.value = false
   }
 }
 
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('click', handleOutsideClick)
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('click', handleOutsideClick)
 })
 </script>

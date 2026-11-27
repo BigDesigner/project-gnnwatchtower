@@ -3,6 +3,7 @@ package api
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"fmt"
@@ -114,7 +115,9 @@ func CreateDevice(c *gin.Context) {
 		token = hex.EncodeToString(b)
 	}
 	var id int
-	err := database.DB.QueryRow(`INSERT INTO devices(name,ip_address,mac_address,device_type,os_version,purpose,location,operator_notes,monitoring_mode,monitoring_profile,check_interval_seconds,agent_token,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'unknown') RETURNING id`, d.Name, d.IPAddress, d.MACAddress, d.DeviceType, d.OSVersion, d.Purpose, d.Location, d.OperatorNotes, d.MonitoringMode, d.MonitoringProfile, d.CheckIntervalSeconds, token).Scan(&id)
+	err := database.WithWriteLock(func() error {
+		return database.DB.QueryRow(`INSERT INTO devices(name,ip_address,mac_address,device_type,os_version,purpose,location,operator_notes,monitoring_mode,monitoring_profile,check_interval_seconds,agent_token,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'unknown') RETURNING id`, d.Name, d.IPAddress, d.MACAddress, d.DeviceType, d.OSVersion, d.Purpose, d.Location, d.OperatorNotes, d.MonitoringMode, d.MonitoringProfile, d.CheckIntervalSeconds, token).Scan(&id)
+	})
 	if err != nil {
 		c.JSON(409, gin.H{"error": "Hedef zaten kayıtlı veya cihaz kaydedilemedi"})
 		return
@@ -133,14 +136,8 @@ func UpdateDevice(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "Geçersiz cihaz kimliği"})
 		return
 	}
-	tx, err := database.DB.Begin()
-	if err != nil {
-		c.JSON(500, gin.H{"error": "Kayıt açılamadı"})
-		return
-	}
-	defer tx.Rollback()
 	var d models.Device
-	err = tx.QueryRow(`SELECT id,name,ip_address,device_type,monitoring_mode,COALESCE(os_version,''),COALESCE(purpose,''),COALESCE(location,''),COALESCE(operator_notes,''),monitoring_profile,check_interval_seconds FROM devices WHERE id=?`, id).Scan(&d.ID, &d.Name, &d.IPAddress, &d.DeviceType, &d.MonitoringMode, &d.OSVersion, &d.Purpose, &d.Location, &d.OperatorNotes, &d.MonitoringProfile, &d.CheckIntervalSeconds)
+	err = database.DB.QueryRow(`SELECT id,name,ip_address,COALESCE(mac_address,''),device_type,monitoring_mode,COALESCE(os_version,''),COALESCE(purpose,''),COALESCE(location,''),COALESCE(operator_notes,''),monitoring_profile,check_interval_seconds FROM devices WHERE id=?`, id).Scan(&d.ID, &d.Name, &d.IPAddress, &d.MACAddress, &d.DeviceType, &d.MonitoringMode, &d.OSVersion, &d.Purpose, &d.Location, &d.OperatorNotes, &d.MonitoringProfile, &d.CheckIntervalSeconds)
 	if err != nil {
 		c.JSON(404, gin.H{"error": "Cihaz bulunamadı"})
 		return
@@ -159,17 +156,35 @@ func UpdateDevice(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	_, err = tx.Exec(`UPDATE devices SET name=?,ip_address=?,device_type=?,os_version=?,purpose=?,location=?,operator_notes=?,monitoring_profile=?,check_interval_seconds=?,status=CASE WHEN ip_address!=? THEN 'unknown' ELSE status END,last_checked_at=CASE WHEN ip_address!=? THEN NULL ELSE last_checked_at END,last_probe_latency_ms=CASE WHEN ip_address!=? THEN NULL ELSE last_probe_latency_ms END,updated_at=CURRENT_TIMESTAMP WHERE id=?`, d.Name, d.IPAddress, d.DeviceType, d.OSVersion, d.Purpose, d.Location, d.OperatorNotes, d.MonitoringProfile, d.CheckIntervalSeconds, d.IPAddress, d.IPAddress, d.IPAddress, id)
-	// Resuming a deliberately suspended monitor requires a new observation.
-	if err == nil && (oldAddress != d.IPAddress || ((oldProfile == "maintenance" || oldProfile == "paused") && d.MonitoringProfile != "maintenance" && d.MonitoringProfile != "paused")) {
-		_, err = tx.Exec(`UPDATE devices SET last_checked_at=NULL,last_probe_latency_ms=NULL,status='unknown',probe_error='',http_result='' WHERE id=?`, id)
-	}
+	statusCode := 200
+	errMsg := ""
+	err = database.WithWriteLock(func() error {
+		tx, txErr := database.DB.Begin()
+		if txErr != nil {
+			statusCode = 500
+			errMsg = "Kayıt açılamadı"
+			return txErr
+		}
+		defer tx.Rollback()
+		_, txErr = tx.Exec(`UPDATE devices SET name=?,ip_address=?,mac_address=?,device_type=?,os_version=?,purpose=?,location=?,operator_notes=?,monitoring_profile=?,check_interval_seconds=?,status=CASE WHEN ip_address!=? THEN 'unknown' ELSE status END,last_checked_at=CASE WHEN ip_address!=? THEN NULL ELSE last_checked_at END,last_probe_latency_ms=CASE WHEN ip_address!=? THEN NULL ELSE last_probe_latency_ms END,updated_at=CURRENT_TIMESTAMP WHERE id=?`, d.Name, d.IPAddress, d.MACAddress, d.DeviceType, d.OSVersion, d.Purpose, d.Location, d.OperatorNotes, d.MonitoringProfile, d.CheckIntervalSeconds, d.IPAddress, d.IPAddress, d.IPAddress, id)
+		// Resuming a deliberately suspended monitor requires a new observation.
+		if txErr == nil && (oldAddress != d.IPAddress || ((oldProfile == "maintenance" || oldProfile == "paused") && d.MonitoringProfile != "maintenance" && d.MonitoringProfile != "paused")) {
+			_, txErr = tx.Exec(`UPDATE devices SET last_checked_at=NULL,last_probe_latency_ms=NULL,status='unknown',probe_error='',http_result='' WHERE id=?`, id)
+		}
+		if txErr != nil {
+			statusCode = 409
+			errMsg = "Hedef zaten kayıtlı veya güncelleme başarısız"
+			return txErr
+		}
+		if txErr = tx.Commit(); txErr != nil {
+			statusCode = 500
+			errMsg = "Güncelleme kaydedilemedi"
+			return txErr
+		}
+		return nil
+	})
 	if err != nil {
-		c.JSON(409, gin.H{"error": "Hedef zaten kayıtlı veya güncelleme başarısız"})
-		return
-	}
-	if err = tx.Commit(); err != nil {
-		c.JSON(500, gin.H{"error": "Güncelleme kaydedilemedi"})
+		c.JSON(statusCode, gin.H{"error": errMsg})
 		return
 	}
 	c.JSON(200, gin.H{"message": "Cihaz güncellendi"})
@@ -183,22 +198,22 @@ func DeleteDevice(c *gin.Context) {
 		return
 	}
 
-	tx, e := database.DB.Begin()
-	if e != nil {
-		c.JSON(500, gin.H{"error": "Silme işlemi başlatılamadı"})
-		return
-	}
-	defer tx.Rollback()
-	for _, table := range []string{"services_monitored", "downtime_incidents", "system_metrics"} {
-		if _, e = tx.Exec("DELETE FROM "+table+" WHERE device_id=?", id); e != nil {
-			c.JSON(500, gin.H{"error": "Bağlı kayıtlar silinemedi"})
-			return
+	err = database.WithWriteLock(func() error {
+		tx, e := database.DB.Begin()
+		if e != nil {
+			return fmt.Errorf("Silme işlemi başlatılamadı")
 		}
-	}
-	_, err = tx.Exec("DELETE FROM devices WHERE id=?", id)
-	if err == nil {
-		err = tx.Commit()
-	}
+		defer tx.Rollback()
+		for _, table := range []string{"services_monitored", "downtime_incidents", "system_metrics"} {
+			if _, e = tx.Exec("DELETE FROM "+table+" WHERE device_id=?", id); e != nil {
+				return fmt.Errorf("Bağlı kayıtlar silinemedi")
+			}
+		}
+		if _, e = tx.Exec("DELETE FROM devices WHERE id=?", id); e != nil {
+			return e
+		}
+		return tx.Commit()
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -245,11 +260,13 @@ func AddServiceToDevice(c *gin.Context) {
 		return
 	}
 	var servID int
-	err = database.DB.QueryRow(`
-		INSERT INTO services_monitored (device_id, name, check_type, target_port, target_path, expected_status_code)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		RETURNING id
-	`, devID, input.Name, input.CheckType, input.TargetPort, input.TargetPath, input.ExpectedStatusCode).Scan(&servID)
+	err = database.WithWriteLock(func() error {
+		return database.DB.QueryRow(`
+			INSERT INTO services_monitored (device_id, name, check_type, target_port, target_path, expected_status_code)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			RETURNING id
+		`, devID, input.Name, input.CheckType, input.TargetPort, input.TargetPath, input.ExpectedStatusCode).Scan(&servID)
+	})
 
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -268,7 +285,10 @@ func DeleteService(c *gin.Context) {
 		return
 	}
 
-	_, err = database.DB.Exec("DELETE FROM services_monitored WHERE id = $1 AND device_id=$2", sID, c.Param("id"))
+	err = database.WithWriteLock(func() error {
+		_, execErr := database.DB.Exec("DELETE FROM services_monitored WHERE id = $1 AND device_id=$2", sID, c.Param("id"))
+		return execErr
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -359,14 +379,17 @@ func ClassifyIncident(c *gin.Context) {
 		input.OperatorName = "Sistem Operatörü"
 	}
 
-	_, err = database.DB.Exec(`
-		UPDATE downtime_incidents
-		SET classified_cause = $1,
-		    operator_notes = $2,
-		    operator_confirmed = true,
-		    classified_by = $3
-		WHERE id = $4
-	`, input.ClassifiedCause, input.OperatorNotes, input.OperatorName, incID)
+	err = database.WithWriteLock(func() error {
+		_, execErr := database.DB.Exec(`
+			UPDATE downtime_incidents
+			SET classified_cause = $1,
+			    operator_notes = $2,
+			    operator_confirmed = true,
+			    classified_by = $3
+			WHERE id = $4
+		`, input.ClassifiedCause, input.OperatorNotes, input.OperatorName, incID)
+		return execErr
+	})
 
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -481,29 +504,13 @@ func UpdateSettings(c *gin.Context) {
 		return
 	}
 
-	tx, err := database.DB.Begin()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Veritabanı işlemi başlatılamadı: " + err.Error()})
-		return
-	}
-	defer tx.Rollback()
-
-	stmt, err := tx.Prepare(`
-		INSERT INTO system_settings (key, value, updated_at)
-		VALUES ($1, $2, CURRENT_TIMESTAMP)
-		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP
-	`)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "SQL hazırlama hatası: " + err.Error()})
-		return
-	}
-	defer stmt.Close()
-
+	// Validate all candidate settings before acquiring the database write lock
+	sanitized := make(map[string]string, len(input))
 	for k, rawVal := range input {
-		if k == "scan_subnet" {
+		switch k {
+		case "scan_subnet", "agent_update_public_key", "agent_latest_version", "agent_sha256_windows", "agent_sha256_linux":
 			continue
 		}
-		// Ignore empty keys or numerical array indices (e.g., "0", "1")
 		if k == "" || len(k) < 2 {
 			continue
 		}
@@ -517,7 +524,6 @@ func UpdateSettings(c *gin.Context) {
 		case bool:
 			strVal = fmt.Sprintf("%v", v)
 		case map[string]interface{}:
-			// If frontend passed an object with {key, value}, extract the string value
 			if val, ok := v["value"].(string); ok {
 				strVal = val
 			} else {
@@ -536,16 +542,56 @@ func UpdateSettings(c *gin.Context) {
 					return
 				}
 			}
+		} else if k == "default_gateway" {
+			strVal = strings.TrimSpace(strVal)
+			if strVal != "" && !models.ValidIP(strVal) {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "Varsayılan ağ geçidi için geçerli bir tekil IP adresi girin."})
+				return
+			}
+		} else if k == "power_outage_threshold_count" {
+			strVal = strings.TrimSpace(strVal)
+			if strVal != "" {
+				n, convErr := strconv.Atoi(strVal)
+				if convErr != nil || n < 2 || n > 100 {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "Toplu kesinti eşiği 2 ile 100 arasında bir tam sayı olmalıdır."})
+					return
+				}
+			}
 		}
 
-		if _, err := stmt.Exec(k, strVal); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Ayar kaydedilemedi: " + err.Error()})
-			return
-		}
+		sanitized[k] = strVal
 	}
 
-	if err := tx.Commit(); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "İşlem onaylanamadı: " + err.Error()})
+	err := database.WithWriteLock(func() error {
+		tx, txErr := database.DB.Begin()
+		if txErr != nil {
+			return fmt.Errorf("Veritabanı işlemi başlatılamadı: %w", txErr)
+		}
+		defer tx.Rollback()
+
+		stmt, txErr := tx.Prepare(`
+			INSERT INTO system_settings (key, value, updated_at)
+			VALUES ($1, $2, CURRENT_TIMESTAMP)
+			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP
+		`)
+		if txErr != nil {
+			return fmt.Errorf("SQL hazırlama hatası: %w", txErr)
+		}
+		defer stmt.Close()
+
+		for k, strVal := range sanitized {
+			if _, txErr := stmt.Exec(k, strVal); txErr != nil {
+				return fmt.Errorf("Ayar kaydedilemedi: %w", txErr)
+			}
+		}
+
+		if txErr := tx.Commit(); txErr != nil {
+			return fmt.Errorf("İşlem onaylanamadı: %w", txErr)
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
@@ -718,24 +764,25 @@ func AgentEnroll(c *gin.Context) {
 		reqEnrollKey = strings.TrimSpace(req.EnrollmentKey)
 	}
 
-	keyMatches := (serverEnrollKey != "" && reqEnrollKey != "" && reqEnrollKey == serverEnrollKey)
+	keyMatches := serverEnrollKey != "" && reqEnrollKey != "" && subtle.ConstantTimeCompare([]byte(reqEnrollKey), []byte(serverEnrollKey)) == 1
 
-	// Check if this is an already-registered device in our fleet (by machine_uuid, IP, or hostname)
-	var preDevID int
+	// Lookup existing device once (by machine_uuid, IP, or hostname)
+	var devID int
+	var existingName string
 	if req.MachineUUID != "" {
-		_ = database.DB.QueryRow("SELECT id FROM devices WHERE machine_uuid = $1", req.MachineUUID).Scan(&preDevID)
+		_ = database.DB.QueryRow("SELECT id, name FROM devices WHERE machine_uuid = $1", req.MachineUUID).Scan(&devID, &existingName)
 	}
-	if preDevID == 0 {
-		_ = database.DB.QueryRow("SELECT id FROM devices WHERE ip_address = $1", targetIP).Scan(&preDevID)
+	if devID == 0 {
+		_ = database.DB.QueryRow("SELECT id, name FROM devices WHERE ip_address = $1", targetIP).Scan(&devID, &existingName)
 	}
-	if preDevID == 0 && req.Hostname != "" {
-		_ = database.DB.QueryRow("SELECT id FROM devices WHERE LOWER(name) = LOWER($1)", req.Hostname).Scan(&preDevID)
+	if devID == 0 && req.Hostname != "" {
+		_ = database.DB.QueryRow("SELECT id, name FROM devices WHERE LOWER(name) = LOWER($1)", req.Hostname).Scan(&devID, &existingName)
 	}
 
-	if preDevID > 0 && !requireServerMode(c, preDevID) {
+	if devID > 0 && !requireServerMode(c, devID) {
 		return
 	}
-	if !keyMatches && preDevID == 0 {
+	if !keyMatches && devID == 0 {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Geçersiz veya eksik ajan kayıt anahtarı (Enrollment Key)"})
 		return
 	}
@@ -765,37 +812,12 @@ func AgentEnroll(c *gin.Context) {
 		agentVer = version.Get()
 	}
 
-	// 1. Check if device already exists by machine_uuid or ip_address
-	var devID int
-	var existingName string
-
-	if req.MachineUUID != "" {
-		_ = database.DB.QueryRow(`
-			SELECT id, name FROM devices WHERE machine_uuid = $1
-		`, req.MachineUUID).Scan(&devID, &existingName)
-	}
-
-	if devID == 0 {
-		_ = database.DB.QueryRow(`
-			SELECT id, name FROM devices WHERE ip_address = $1
-		`, targetIP).Scan(&devID, &existingName)
-	}
-
-	if devID == 0 && req.Hostname != "" {
-		_ = database.DB.QueryRow(`
-			SELECT id, name FROM devices WHERE LOWER(name) = LOWER($1)
-		`, req.Hostname).Scan(&devID, &existingName)
-	}
-
 	if devID > 0 {
-		if !requireServerMode(c, devID) {
-			return
-		}
 		// Fix R01: Prevent rogue device hijacking and token overwrites.
 		var currentToken string
 		var registeredIP string
 		var registeredAgent bool
-		if err := database.DB.QueryRow("SELECT COALESCE(agent_token,''), ip_address,is_agent_installed FROM devices WHERE id = $1", devID).Scan(&currentToken, &registeredIP, &registeredAgent); err != nil {
+		if err := database.DB.QueryRow("SELECT COALESCE(agent_token,''), ip_address, is_agent_installed FROM devices WHERE id = $1", devID).Scan(&currentToken, &registeredIP, &registeredAgent); err != nil {
 			c.JSON(500, gin.H{"error": "Ajan kaydı okunamadı"})
 			return
 		}
@@ -806,9 +828,14 @@ func AgentEnroll(c *gin.Context) {
 			reqAgentToken = strings.TrimSpace(req.AgentToken)
 		}
 
-		isAuthorizedReEnroll := (reqAgentToken != "" && reqAgentToken == currentToken) || (!registeredAgent && keyMatches)
+		tokenMatches := reqAgentToken != "" && currentToken != "" && subtle.ConstantTimeCompare([]byte(reqAgentToken), []byte(currentToken)) == 1
+		isAuthorizedReEnroll := tokenMatches || (!registeredAgent && keyMatches)
 
 		if !isAuthorizedReEnroll {
+			if !keyMatches {
+				c.JSON(http.StatusUnauthorized, gin.H{"error": "Geçersiz veya eksik ajan kayıt anahtarı (Enrollment Key)"})
+				return
+			}
 			c.JSON(http.StatusConflict, gin.H{
 				"error": "Bu cihaz zaten kayıtlıdır. Mevcut cihazın ajan anahtarını yenilemek için geçerli X-Agent-Token sunulmalıdır.",
 			})
@@ -816,21 +843,24 @@ func AgentEnroll(c *gin.Context) {
 		}
 
 		// Existing device enrolled!
-		_, updateErr := database.DB.Exec(`
-			UPDATE devices 
-			SET agent_token = $1,
-			    is_agent_installed = 1,
-			    agent_version = $2,
-			    machine_uuid = COALESCE(NULLIF($3, ''), machine_uuid),
-			    mac_address = COALESCE(NULLIF($4, ''), mac_address),
-			    os_version = $5,
-			    device_type = $6,
-			    status = 'online',
-			    agent_upgrade_error = 'key_healed',
-			    last_seen_at = CURRENT_TIMESTAMP,
-			    updated_at = CURRENT_TIMESTAMP
-			WHERE id = $7
-		`, agentToken, agentVer, req.MachineUUID, req.MACAddress, req.OSName+" "+req.OSVersion, devType, devID)
+		updateErr := database.WithWriteLock(func() error {
+			_, execErr := database.DB.Exec(`
+				UPDATE devices 
+				SET agent_token = $1,
+				    is_agent_installed = 1,
+				    agent_version = $2,
+				    machine_uuid = COALESCE(NULLIF($3, ''), machine_uuid),
+				    mac_address = COALESCE(NULLIF($4, ''), mac_address),
+				    os_version = $5,
+				    device_type = $6,
+				    status = 'online',
+				    agent_upgrade_error = '',
+				    last_seen_at = CURRENT_TIMESTAMP,
+				    updated_at = CURRENT_TIMESTAMP
+				WHERE id = $7
+			`, agentToken, agentVer, req.MachineUUID, req.MACAddress, req.OSName+" "+req.OSVersion, devType, devID)
+			return execErr
+		})
 		if updateErr != nil {
 			c.JSON(500, gin.H{"error": "Ajan kaydı güncellenemedi"})
 			return
@@ -839,16 +869,22 @@ func AgentEnroll(c *gin.Context) {
 		log.Printf("[GNNwatchtower Core] Kayıtlı cihaz '%s' (%s) imza anahtarı ve oturum tokenını güncelledi.", existingName, targetIP)
 	} else {
 		// New device created via Auto-Enrollment!
-		res, insErr := database.DB.Exec(`
-			INSERT INTO devices (name, ip_address, mac_address, device_type, os_version, is_agent_installed, agent_token, agent_version, machine_uuid, status, last_seen_at)
-			VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8, 'online', CURRENT_TIMESTAMP)
-		`, name, targetIP, req.MACAddress, devType, req.OSName+" "+req.OSVersion, agentToken, agentVer, req.MachineUUID)
+		insErr := database.WithWriteLock(func() error {
+			res, execErr := database.DB.Exec(`
+				INSERT INTO devices (name, ip_address, mac_address, device_type, os_version, is_agent_installed, agent_token, agent_version, machine_uuid, status, last_seen_at)
+				VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8, 'online', CURRENT_TIMESTAMP)
+			`, name, targetIP, req.MACAddress, devType, req.OSName+" "+req.OSVersion, agentToken, agentVer, req.MachineUUID)
+			if execErr != nil {
+				return execErr
+			}
+			id64, _ := res.LastInsertId()
+			devID = int(id64)
+			return nil
+		})
 		if insErr != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Ajan kaydedilemedi: " + insErr.Error()})
 			return
 		}
-		id64, _ := res.LastInsertId()
-		devID = int(id64)
 
 		incident.DispatchAlert(name, targetIP, "YENİ AJAN OTOMATİK KAYIT (AUTO-ENROLL)", fmt.Sprintf("Yeni %s sunucusu (%s - v%s) sıfır-dokunuş (zero-touch) ile sisteme kaydedildi.", req.OSName, targetIP, agentVer))
 	}
@@ -883,19 +919,25 @@ func AgentHeartbeat(c *gin.Context) {
 
 	var devID int
 	var devName string
+	var devIP string
 	var devType string
 	var upgStatus string
 	var upgTarget string
 
 	err := database.DB.QueryRow(`
-		SELECT id, name, device_type, COALESCE(agent_upgrade_status, 'none'), COALESCE(agent_upgrade_target, '')
+		SELECT id, name, ip_address, device_type, COALESCE(agent_upgrade_status, 'none'), COALESCE(agent_upgrade_target, '')
 		FROM devices 
 		WHERE agent_token = $1
-	`, token).Scan(&devID, &devName, &devType, &upgStatus, &upgTarget)
+	`, token).Scan(&devID, &devName, &devIP, &devType, &upgStatus, &upgTarget)
 
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Geçersiz veya yetkilendirilmemiş ajan tokenı"})
 		return
+	}
+
+	alertIP := strings.TrimSpace(report.LocalIP)
+	if alertIP == "" {
+		alertIP = devIP
 	}
 
 	if !requireServerMode(c, devID) {
@@ -918,19 +960,22 @@ func AgentHeartbeat(c *gin.Context) {
 			reason = "Kullanıcı veya Güncelleme Tarafından Başlatılan Kapatma"
 		}
 
-		_, _ = database.DB.Exec(`
-			UPDATE devices 
-			SET status = 'offline', last_status_change_at = CURRENT_TIMESTAMP 
-			WHERE id = $1
-		`, devID)
+		_ = database.WithWriteLock(func() error {
+			_, _ = database.DB.Exec(`
+				UPDATE devices 
+				SET status = 'offline', last_status_change_at = CURRENT_TIMESTAMP 
+				WHERE id = $1
+			`, devID)
 
-		// Record planned maintenance incident directly!
-		_, _ = database.DB.Exec(`
-			INSERT INTO downtime_incidents (device_id, started_at, classified_cause, auto_detection_hypothesis, operator_notes)
-			VALUES ($1, CURRENT_TIMESTAMP, 'planned_maintenance', 'Ajan Kapanma Bildirimi: ' || $2, 'Ajan tarafından temiz kapanma doğrulandı')
-		`, devID, reason)
+			// Record planned maintenance incident directly!
+			_, _ = database.DB.Exec(`
+				INSERT INTO downtime_incidents (device_id, started_at, classified_cause, auto_detection_hypothesis, operator_notes)
+				VALUES ($1, CURRENT_TIMESTAMP, 'planned_maintenance', 'Ajan Kapanma Bildirimi: ' || $2, 'Ajan tarafından temiz kapanma doğrulandı')
+			`, devID, reason)
+			return nil
+		})
 
-		incident.DispatchAlert(devName, report.LocalIP, "PLANLI KAPATMA / YENİDEN BAŞLATMA", "Ajan işletim sistemi temiz kapanma bildirimi iletti: "+reason)
+		incident.DispatchAlert(devName, alertIP, "PLANLI KAPATMA / YENİDEN BAŞLATMA", "Ajan işletim sistemi temiz kapanma bildirimi iletti: "+reason)
 
 		c.JSON(http.StatusOK, models.AgentUpgradeInstruction{Status: "ack_shutdown", Action: "none"})
 		return
@@ -939,35 +984,50 @@ func AgentHeartbeat(c *gin.Context) {
 	// Handle agent upgrade feedback or automatic detection upon restart
 	if report.UpgradeStatus == "success" || ((upgStatus == "pending" || upgStatus == "applying" || upgStatus == "downloading") && upgTarget != "" && report.AgentVersion != "" && report.AgentVersion == upgTarget) {
 		if upgStatus != "success" && upgStatus != "none" {
-			_, _ = database.DB.Exec(`
-				UPDATE devices 
-				SET agent_upgrade_status = 'success',
-				    agent_upgrade_target = '',
-				    agent_upgrade_error = '',
-				    agent_last_upgrade_at = CURRENT_TIMESTAMP,
-				    agent_version = COALESCE(NULLIF($1, ''), agent_version)
-				WHERE id = $2
-			`, report.AgentVersion, devID)
-			incident.DispatchAlert(devName, report.LocalIP, "AJAN BAŞARIYLA GÜNCELLENDİ", fmt.Sprintf("Ajan başarıyla v%s sürümüne yükseltildi.", report.AgentVersion))
+			_ = database.WithWriteLock(func() error {
+				_, _ = database.DB.Exec(`
+					UPDATE devices 
+					SET agent_upgrade_status = 'success',
+					    agent_upgrade_target = '',
+					    agent_upgrade_error = '',
+					    agent_last_upgrade_at = CURRENT_TIMESTAMP,
+					    agent_version = COALESCE(NULLIF($1, ''), agent_version)
+					WHERE id = $2
+				`, report.AgentVersion, devID)
+				return nil
+			})
+			upgStatus = "success"
+			incident.DispatchAlert(devName, alertIP, "AJAN BAŞARIYLA GÜNCELLENDİ", fmt.Sprintf("Ajan başarıyla v%s sürümüne yükseltildi.", report.AgentVersion))
 		} else {
 			// Already notified; prevent notification spam loop and clear target
-			_, _ = database.DB.Exec(`
-				UPDATE devices 
-				SET agent_upgrade_status = 'none',
-				    agent_upgrade_target = '',
-				    agent_upgrade_error = '',
-				    agent_version = COALESCE(NULLIF($1, ''), agent_version)
-				WHERE id = $2
-			`, report.AgentVersion, devID)
+			_ = database.WithWriteLock(func() error {
+				_, _ = database.DB.Exec(`
+					UPDATE devices 
+					SET agent_upgrade_status = 'none',
+					    agent_upgrade_target = '',
+					    agent_upgrade_error = '',
+					    agent_version = COALESCE(NULLIF($1, ''), agent_version)
+					WHERE id = $2
+				`, report.AgentVersion, devID)
+				return nil
+			})
+			upgStatus = "none"
 		}
 	} else if report.UpgradeStatus != "" && report.UpgradeStatus != "none" {
-		if report.UpgradeStatus != upgStatus && upgStatus != "pending" {
-			_, _ = database.DB.Exec(`
-				UPDATE devices 
-				SET agent_upgrade_status = $1,
-				    agent_upgrade_error = $2
-				WHERE id = $3
-			`, report.UpgradeStatus, report.UpgradeError, devID)
+		// Accept active transition states ('downloading', 'applying') even from 'pending' so subsequent 'failed' stops retry loops.
+		// Ignore stale 'failed' when DB was freshly queued as 'pending' so a retry can be dispatched once.
+		shouldRecord := report.UpgradeStatus != upgStatus && (upgStatus != "pending" || report.UpgradeStatus == "downloading" || report.UpgradeStatus == "applying")
+		if shouldRecord {
+			_ = database.WithWriteLock(func() error {
+				_, _ = database.DB.Exec(`
+					UPDATE devices 
+					SET agent_upgrade_status = $1,
+					    agent_upgrade_error = $2
+					WHERE id = $3
+				`, report.UpgradeStatus, report.UpgradeError, devID)
+				return nil
+			})
+			upgStatus = report.UpgradeStatus
 		}
 	}
 
@@ -979,42 +1039,56 @@ func AgentHeartbeat(c *gin.Context) {
 		var healedCount int
 		_ = database.DB.QueryRow("SELECT COUNT(*) FROM devices WHERE id = $1 AND agent_upgrade_error = 'key_healed'", devID).Scan(&healedCount)
 		if healedCount == 0 {
-			_, _ = database.DB.Exec("UPDATE devices SET agent_upgrade_error = 'key_healed' WHERE id = $1", devID)
-			log.Printf("[GNNwatchtower Core] Ajan '%s' (%s) imza anahtarini otomatik tescil etmek uzere 401 ile yeniden kayda yonlendirildi", devName, report.LocalIP)
+			_ = database.WithWriteLock(func() error {
+				_, _ = database.DB.Exec("UPDATE devices SET agent_upgrade_error = 'key_healed' WHERE id = $1", devID)
+				return nil
+			})
+			log.Printf("[GNNwatchtower Core] Ajan '%s' (%s) imza anahtarini otomatik tescil etmek uzere 401 ile yeniden kayda yonlendirildi", devName, alertIP)
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "Imza anahtari tescili icin otomatik yeniden kayit tetiklendi"})
 			return
 		}
 	}
 
-	// Auto-resolve any open downtime or planned_maintenance incidents for this device
-	_, _ = database.DB.Exec(`
-		UPDATE downtime_incidents 
-		SET resolved_at = CURRENT_TIMESTAMP, 
-		    duration_seconds = CAST((strftime('%s', 'now') - strftime('%s', started_at)) AS INTEGER)
-		WHERE device_id = $1 AND resolved_at IS NULL
-	`, devID)
+	// Persist heartbeat metrics and resolve open incidents within single-writer serialization
+	var resolvedIncidents int64
+	_ = database.WithWriteLock(func() error {
+		// Auto-resolve any open downtime or planned_maintenance incidents for this device
+		if res, execErr := database.DB.Exec(`
+			UPDATE downtime_incidents 
+			SET resolved_at = CURRENT_TIMESTAMP, 
+			    duration_seconds = MAX(0, CAST((strftime('%s', 'now') - strftime('%s', started_at)) AS INTEGER))
+			WHERE device_id = $1 AND resolved_at IS NULL
+		`, devID); execErr == nil {
+			resolvedIncidents, _ = res.RowsAffected()
+		}
 
-	// Normal heartbeat update
-	agentVer := report.AgentVersion
-	if agentVer == "" {
-		agentVer = "unknown"
+		// Normal heartbeat update
+		agentVer := report.AgentVersion
+		if agentVer == "" {
+			agentVer = "unknown"
+		}
+		_, _ = database.DB.Exec(`
+			UPDATE devices 
+			SET status = 'online',
+			    is_agent_installed = 1,
+			    agent_version = $1,
+			    os_version = COALESCE(NULLIF($2, ''), os_version),
+			    last_seen_at = CURRENT_TIMESTAMP,
+			    updated_at = CURRENT_TIMESTAMP
+			WHERE id = $3
+		`, agentVer, report.OSName+" "+report.OSVersion, devID)
+
+		// Save telemetry metrics
+		_, _ = database.DB.Exec(`
+			INSERT INTO system_metrics (device_id, cpu_usage_pct, ram_usage_pct, disk_usage_pct, temperature_celsius, net_rx_kbps, net_tx_kbps, recorded_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
+		`, devID, report.CPUUsagePct, report.RAMUsagePct, report.DiskUsagePct, report.TempCelsius, report.NetRxKBps, report.NetTxKBps)
+
+		return nil
+	})
+	if resolvedIncidents > 0 {
+		incident.DispatchAlert(devName, alertIP, "RECOVERY", "Ajan bağlantısı yeniden kuruldu; sunucu tekrar çevrimiçi.")
 	}
-	_, _ = database.DB.Exec(`
-		UPDATE devices 
-		SET status = 'online',
-		    is_agent_installed = 1,
-		    agent_version = $1,
-		    os_version = COALESCE(NULLIF($2, ''), os_version),
-		    last_seen_at = CURRENT_TIMESTAMP,
-		    updated_at = CURRENT_TIMESTAMP
-		WHERE id = $3
-	`, agentVer, report.OSName+" "+report.OSVersion, devID)
-
-	// Save telemetry metrics
-	_, _ = database.DB.Exec(`
-		INSERT INTO system_metrics (device_id, cpu_usage_pct, ram_usage_pct, disk_usage_pct, temperature_celsius, net_rx_kbps, net_tx_kbps, recorded_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
-	`, devID, report.CPUUsagePct, report.RAMUsagePct, report.DiskUsagePct, report.TempCelsius, report.NetRxKBps, report.NetTxKBps)
 
 	// Check if this device has a pending upgrade instruction!
 	if upgStatus == "pending" {
@@ -1029,7 +1103,21 @@ func AgentHeartbeat(c *gin.Context) {
 		}
 
 		checksum := getBinaryChecksum(platform)
-		sig, _ := SignAgentUpdate(targetVer, checksum)
+		if len(checksum) != 64 {
+			log.Printf("[GNNwatchtower Core] Ajan guncellemesi iptal edildi: %s ikili dosyasi bulunamadi", platform)
+			_ = database.WithWriteLock(func() error {
+				_, _ = database.DB.Exec("UPDATE devices SET agent_upgrade_status = 'failed', agent_upgrade_error = $1 WHERE id = $2", "Sunucuda "+platform+" ajan ikilisi bulunamadı", devID)
+				return nil
+			})
+			c.JSON(http.StatusOK, models.AgentUpgradeInstruction{Status: "ok", Action: "none"})
+			return
+		}
+		sig, sigErr := SignAgentUpdate(targetVer, checksum)
+		if sigErr != nil || sig == "" {
+			log.Printf("[GNNwatchtower Core] Ajan guncellemesi imzalanamadi: %v", sigErr)
+			c.JSON(http.StatusOK, models.AgentUpgradeInstruction{Status: "ok", Action: "none"})
+			return
+		}
 
 		c.JSON(http.StatusOK, models.AgentUpgradeInstruction{
 			Status:          "ok",
@@ -1087,19 +1175,26 @@ func TriggerAgentUpgrade(c *gin.Context) {
 		targetVersion = version.Get()
 	}
 
-	res, err := database.DB.Exec(`
-		UPDATE devices 
-		SET agent_upgrade_status = 'pending',
-		    agent_upgrade_target = $1,
-		    agent_upgrade_error = ''
-		WHERE id = $2 AND is_agent_installed = 1 AND monitoring_mode='server'
-	`, targetVersion, id)
+	var rows int64
+	err := database.WithWriteLock(func() error {
+		res, execErr := database.DB.Exec(`
+			UPDATE devices 
+			SET agent_upgrade_status = 'pending',
+			    agent_upgrade_target = $1,
+			    agent_upgrade_error = ''
+			WHERE id = $2 AND is_agent_installed = 1 AND monitoring_mode='server'
+		`, targetVersion, id)
+		if execErr != nil {
+			return execErr
+		}
+		rows, _ = res.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
-	rows, _ := res.RowsAffected()
 	if rows == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Cihaz bulunamadı veya üzerinde ajan kurulu değil"})
 		return
@@ -1124,19 +1219,26 @@ func TriggerAllAgentsUpgrade(c *gin.Context) {
 		targetVersion = version.Get()
 	}
 
-	res, err := database.DB.Exec(`
-		UPDATE devices 
-		SET agent_upgrade_status = 'pending',
-		    agent_upgrade_target = $1,
-		    agent_upgrade_error = ''
-		WHERE is_agent_installed = 1 AND monitoring_mode='server'
-	`, targetVersion)
+	var count int64
+	err := database.WithWriteLock(func() error {
+		res, execErr := database.DB.Exec(`
+			UPDATE devices 
+			SET agent_upgrade_status = 'pending',
+			    agent_upgrade_target = $1,
+			    agent_upgrade_error = ''
+			WHERE is_agent_installed = 1 AND monitoring_mode='server'
+		`, targetVersion)
+		if execErr != nil {
+			return execErr
+		}
+		count, _ = res.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
-	count, _ := res.RowsAffected()
 	c.JSON(http.StatusOK, gin.H{
 		"message":        fmt.Sprintf("%d adet ajana uzaktan güncelleme talimatı iletildi.", count),
 		"queued_count":   count,
@@ -1342,13 +1444,14 @@ func GenerateWindowsAgentScript(c *gin.Context) {
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
     Write-Host "[HATA] Windows Ajan kurulumu Yonetici olarak calistirilmalidir (Run PowerShell as Administrator)!" -ForegroundColor Red
-    exit 1
+    return
 }
 
 Write-Host "[GNNwatchtower] Windows Kurumsal Ajan kurulumu baslatiliyor..." -ForegroundColor Cyan
 
 $serverUrl = "%s"
-$installDir = "C:\Program Files\GNNwatchtower-Agent"
+$baseDir = if ($env:ProgramFiles) { $env:ProgramFiles } else { "C:\Program Files" }
+$installDir = Join-Path $baseDir "GNNwatchtower-Agent"
 $agentExe = "$installDir\gnnwatchtower-agent.exe"
 $agentTmp = "$installDir\gnnwatchtower-agent.tmp"
 
@@ -1359,6 +1462,7 @@ if (!(Test-Path -Path $installDir)) {
 
 Write-Host "[GNNwatchtower] Ajan ikili dosyasi indiriliyor..."
 try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     if (-not ('WatchtowerPinnedDownload' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
@@ -1369,6 +1473,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 public static class WatchtowerPinnedDownload {
  public static void Download(string address, string destination, string fingerprint) {
+  ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
   var uri = new Uri(address);
   if(uri.Scheme != "https") throw new Exception("HTTPS required");
   var request = (HttpWebRequest)WebRequest.Create(uri);
@@ -1391,14 +1496,14 @@ public static class WatchtowerPinnedDownload {
     }
     [WatchtowerPinnedDownload]::Download("$serverUrl/api/agent/download/windows", $agentTmp, '__WT_CERT_FP__')
 } catch {
-    Write-Host "[HATA] Windows Ajan ikili dosyasi indirilemedi! Lutfen sunucu erisimini kontrol ediniz." -ForegroundColor Red
-    exit 1
+    Write-Host "[HATA] Windows Ajan ikili dosyasi indirilemedi! Detay: $($_.Exception.Message)" -ForegroundColor Red
+    return
 }
 
 if ((Get-Item $agentTmp).Length -lt 50000) {
     Remove-Item $agentTmp -Force -ErrorAction SilentlyContinue
     Write-Host "[HATA] Indirilen dosya boyutu gecersiz." -ForegroundColor Red
-    exit 1
+    return
 }
 
 if ((Get-FileHash -Path $agentTmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '__WT_SHA__') { throw 'Ajan dosyasi dogrulanamadi' }
@@ -1406,6 +1511,7 @@ $signerPath = "$installDir\signer.pub"
 if ((Test-Path $signerPath) -and ((Get-Content $signerPath -Raw).Trim() -ne '__WT_SIGNER__')) { throw 'Mevcut imza anahtari farkli; otomatik degistirilmedi' }
 [IO.File]::WriteAllBytes("$installDir\server-cert.pem", [Convert]::FromBase64String('__WT_CERT_B64__'))
 [IO.File]::WriteAllText($signerPath, '__WT_SIGNER__')
+& icacls.exe $signerPath /inheritance:r /grant:r "*S-1-5-18:(F)" /grant:r "*S-1-5-32-544:(F)" | Out-Null
 # Calisan eski ajani durdur
 try {
     if (Test-Path $agentExe) {
@@ -1422,26 +1528,30 @@ if (-not (Get-Service -Name 'GNNwatchtowerAgent' -ErrorAction SilentlyContinue))
     & "$agentExe" -service install -server "$serverUrl"%s
     if ($LASTEXITCODE -ne 0) { throw 'Windows hizmeti kurulamadi' }
 }
-& "$agentExe" -service start -server "$serverUrl"
+& "$agentExe" -service start -server "$serverUrl"%s
 if ($LASTEXITCODE -ne 0) { throw 'Windows hizmeti baslatilamadi' }
 
 Write-Host "[GNNwatchtower] Windows Ajan basariyla kuruldu, otomatik olarak kaydoldu (Auto-Enrollment) ve baslatildi!" -ForegroundColor Green
 Write-Host ""
 Write-Host "[BILGI] Hizmet durumunu izlemek ve ag/port erisimini test etmek icin:" -ForegroundColor Cyan
 Write-Host "        & '$agentExe' -diag" -ForegroundColor Yellow
-`, serverURL, enrollFlag)
+`, serverURL, enrollFlag, enrollFlag)
 
 	completeAgentInstaller(c, ps1, "windows")
 }
 
 // DownloadAgentBinary serves the agent binary
 func DownloadAgentBinary(c *gin.Context) {
-	platform := c.Param("platform")
+	platform := strings.ToLower(strings.TrimSpace(c.Param("platform")))
 	var filename string
-	if platform == "windows" {
+	switch platform {
+	case "windows":
 		filename = "gnnwatchtower-agent.exe"
-	} else {
+	case "linux":
 		filename = "gnnwatchtower-agent"
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Desteklenmeyen ajan platformu (yalnızca linux veya windows)"})
+		return
 	}
 
 	var paths []string

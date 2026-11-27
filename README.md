@@ -1,6 +1,6 @@
 # GNNwatchtower
 
-[![Sürüm](https://img.shields.io/badge/version-0.4.13-blue)](VERSION)
+[![Sürüm](https://img.shields.io/badge/version-0.4.14-blue)](VERSION)
 [![Go](https://img.shields.io/badge/Go-1.22%2B-00ADD8)](backend/go.mod)
 [![Vue](https://img.shields.io/badge/Vue-3-4FC08D)](frontend/package.json)
 [![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57)](backend/internal/database/db.go)
@@ -96,7 +96,7 @@ docker compose logs --tail=50 -f watchtower
 docker compose restart watchtower
 ```
 
-Ajan ikilileri Docker imajında derlenmez; panelden indirme için ayrıca hazırlanmalıdır. Paketleme ve erişim notları [ayrıntılı belgede](docs/operations.md#docker-compose).
+Docker imajı sunucu ile birlikte Linux ve Windows ajan ikililerini (`/opt/gnnwatchtower/bin/`) de derleyip paketler. Paketleme ve erişim notları [ayrıntılı belgede](docs/operations.md#docker-compose).
 
 ## İzleme kapsamı
 

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"gnnwatchtower/internal/version"
@@ -19,8 +20,20 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-var DB *sql.DB
-var BootstrapPasswordPath = "./data/initial_admin_password.txt"
+var (
+	DB *sql.DB
+	BootstrapPasswordPath = "./data/initial_admin_password.txt"
+	// WriteLock serializes SQLite write transactions to eliminate driver-level SQLITE_BUSY contention
+	WriteLock sync.Mutex
+)
+
+// WithWriteLock executes fn holding WriteLock to serialize database mutations.
+// Invariant: Do not nest WithWriteLock calls, and never perform network I/O or sleep inside fn.
+func WithWriteLock(fn func() error) error {
+	WriteLock.Lock()
+	defer WriteLock.Unlock()
+	return fn()
+}
 
 // InitDB initializes SQLite database with WAL mode and runs table migrations
 func InitDB(dbPath string) (*sql.DB, error) {
@@ -180,7 +193,7 @@ func migrateSchema(db *sql.DB) error {
 	('brevo_sender_name', 'GNNwatchtower Altyapı Bildirimi', 'Brevo gönderici adı'),
 	('brevo_recipient_email', '', 'Bildirimlerin gönderileceği e-posta adresi'),
 	('brevo_enabled', 'false', 'E-posta bildirimleri aktif mi'),
-	('agent_latest_version', '0.4.13', 'En son derlenmiş resmi GNNwatchtower ajan sürümü'),
+	('agent_latest_version', '0.4.14', 'En son derlenmiş resmi GNNwatchtower ajan sürümü'),
 	('agent_sha256_windows', '', 'Windows ajan ikili dosyasının resmi SHA256 özeti'),
 	('agent_sha256_linux', '', 'Linux ajan ikili dosyasının resmi SHA256 özeti');
 	`

@@ -39,6 +39,15 @@
 
       <!-- Content -->
       <div class="p-5 max-h-[60vh] overflow-y-auto">
+        <div v-if="formError" class="mb-4 p-2.5 rounded bg-rose-500/10 border border-rose-500/25 text-rose-400 text-[11px] flex items-center gap-2">
+          <span class="material-symbols-outlined text-[16px]">error</span>
+          <span>{{ formError }}</span>
+        </div>
+        <div v-if="formSuccess" class="mb-4 p-2.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 text-[11px] flex items-center gap-2">
+          <span class="material-symbols-outlined text-[16px]">check_circle</span>
+          <span>{{ formSuccess }}</span>
+        </div>
+
         <!-- Tab 1: General -->
         <div v-if="activeTab === 'general'" class="flex flex-col gap-4">
           <div class="flex flex-col gap-1">
@@ -55,13 +64,26 @@
               class="bg-[#0c0e12] border border-[#232936] rounded px-3 py-2 text-txt-primary focus:outline-none focus:border-blue-500"
             />
           </div>
-          <div class="flex flex-col gap-1">
-            <label class="text-txt-muted font-medium">Varsayılan Ağ Geçidi (IP)</label>
-            <input 
-              v-model="settings.default_gateway" 
-              placeholder="192.168.1.1"
-              class="bg-[#0c0e12] border border-[#232936] rounded px-3 py-2 text-txt-primary font-mono focus:outline-none focus:border-blue-500"
-            />
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="flex flex-col gap-1">
+              <label class="text-txt-muted font-medium">Varsayılan Ağ Geçidi (IP)</label>
+              <input 
+                v-model.trim="settings.default_gateway" 
+                placeholder="Örn: 192.0.2.1"
+                class="bg-[#0c0e12] border border-[#232936] rounded px-3 py-2 text-txt-primary font-mono focus:outline-none focus:border-blue-500"
+              />
+            </div>
+            <div class="flex flex-col gap-1">
+              <label class="text-txt-muted font-medium">Toplu Kesinti Eşiği (Cihaz Sayısı)</label>
+              <input 
+                v-model="settings.power_outage_threshold_count" 
+                type="number"
+                min="2"
+                max="100"
+                placeholder="3"
+                class="bg-[#0c0e12] border border-[#232936] rounded px-3 py-2 text-txt-primary font-mono focus:outline-none focus:border-blue-500"
+              />
+            </div>
           </div>
         </div>
 
@@ -80,12 +102,18 @@
                 <span class="text-[11px] font-semibold">{{ settings.telegram_enabled === 'true' ? 'Aktif (Açık)' : 'Devre Dışı' }}</span>
               </label>
             </div>
-            <div class="grid grid-cols-2 gap-2">
-              <input 
-                v-model="settings.telegram_bot_token" 
-                placeholder="Bot Anahtarı"
-                class="bg-[#141820] border border-[#232936] rounded px-2.5 py-1.5 text-txt-primary font-mono"
-              />
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div class="relative">
+                <input 
+                  v-model="settings.telegram_bot_token" 
+                  :type="showSecrets.telegram ? 'text' : 'password'"
+                  placeholder="Bot Anahtarı"
+                  class="w-full bg-[#141820] border border-[#232936] rounded pl-2.5 pr-8 py-1.5 text-txt-primary font-mono"
+                />
+                <button type="button" @click="showSecrets.telegram = !showSecrets.telegram" class="absolute right-2 top-1/2 -translate-y-1/2 text-txt-muted hover:text-white" aria-label="Bot anahtarını göster/gizle">
+                  <span class="material-symbols-outlined text-[15px]">{{ showSecrets.telegram ? 'visibility_off' : 'visibility' }}</span>
+                </button>
+              </div>
               <input 
                 v-model="settings.telegram_chat_id" 
                 placeholder="Chat ID (Örn: 12345678 veya -100...)" 
@@ -124,11 +152,17 @@
                 <span class="text-[11px] font-semibold">{{ settings.discord_enabled === 'true' ? 'Aktif (Açık)' : 'Devre Dışı' }}</span>
               </label>
             </div>
-            <input 
-              v-model="settings.discord_webhook_url" 
-              placeholder="https://discord.com/api/webhooks/... veya https://hooks.slack.com/..." 
-              class="bg-[#141820] border border-[#232936] rounded px-2.5 py-1.5 text-txt-primary font-mono"
-            />
+            <div class="relative">
+              <input 
+                v-model="settings.discord_webhook_url" 
+                :type="showSecrets.discord ? 'text' : 'password'"
+                placeholder="https://discord.com/api/webhooks/... veya https://hooks.slack.com/..." 
+                class="w-full bg-[#141820] border border-[#232936] rounded pl-2.5 pr-8 py-1.5 text-txt-primary font-mono"
+              />
+              <button type="button" @click="showSecrets.discord = !showSecrets.discord" class="absolute right-2 top-1/2 -translate-y-1/2 text-txt-muted hover:text-white" aria-label="Webhook adresini göster/gizle">
+                <span class="material-symbols-outlined text-[15px]">{{ showSecrets.discord ? 'visibility_off' : 'visibility' }}</span>
+              </button>
+            </div>
             <div class="flex items-center justify-between pt-1">
               <button 
                 type="button"
@@ -158,13 +192,25 @@
                 <span class="text-[11px] font-semibold">{{ settings.brevo_enabled === 'true' ? 'Aktif (Açık)' : 'Devre Dışı' }}</span>
               </label>
             </div>
-            <input 
-              v-model="settings.brevo_api_key" 
-              type="password"
-              placeholder="Brevo API Anahtarı (xkeysib-...)" 
-              class="bg-[#141820] border border-[#232936] rounded px-2.5 py-1.5 text-txt-primary font-mono"
-            />
-            <div class="grid grid-cols-2 gap-2">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div class="relative">
+                <input 
+                  v-model="settings.brevo_api_key" 
+                  :type="showSecrets.brevo ? 'text' : 'password'"
+                  placeholder="Brevo API Anahtarı (xkeysib-...)" 
+                  class="w-full bg-[#141820] border border-[#232936] rounded pl-2.5 pr-8 py-1.5 text-txt-primary font-mono"
+                />
+                <button type="button" @click="showSecrets.brevo = !showSecrets.brevo" class="absolute right-2 top-1/2 -translate-y-1/2 text-txt-muted hover:text-white" aria-label="Brevo API anahtarını göster/gizle">
+                  <span class="material-symbols-outlined text-[15px]">{{ showSecrets.brevo ? 'visibility_off' : 'visibility' }}</span>
+                </button>
+              </div>
+              <input 
+                v-model="settings.brevo_sender_name" 
+                placeholder="Gönderici Adı (Örn: GNNwatchtower)" 
+                class="bg-[#141820] border border-[#232936] rounded px-2.5 py-1.5 text-txt-primary"
+              />
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <input 
                 v-model="settings.brevo_sender_email" 
                 placeholder="Gönderici E-posta" 
@@ -245,7 +291,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, watch } from 'vue'
+import { ref, reactive, onMounted, watch } from 'vue'
 import api from '../services/api'
 
 const props = defineProps({
@@ -256,42 +302,58 @@ const emit = defineEmits(['close', 'saved'])
 
 const activeTab = ref('general')
 const isSaving = ref(false)
+const formError = ref('')
+const formSuccess = ref('')
+const showSecrets = reactive({ telegram: false, discord: false, brevo: false })
+
+const editableKeys = [
+  'client_company_name',
+  'client_location',
+  'default_gateway',
+  'power_outage_threshold_count',
+  'telegram_bot_token',
+  'telegram_chat_id',
+  'telegram_enabled',
+  'discord_webhook_url',
+  'discord_enabled',
+  'brevo_api_key',
+  'brevo_sender_name',
+  'brevo_sender_email',
+  'brevo_recipient_email',
+  'brevo_enabled'
+]
 
 const settings = ref({
   client_company_name: '',
   client_location: '',
   default_gateway: '',
+  power_outage_threshold_count: '3',
   telegram_bot_token: '',
   telegram_chat_id: '',
   telegram_enabled: 'false',
   discord_webhook_url: '',
   discord_enabled: 'false',
   brevo_api_key: '',
+  brevo_sender_name: '',
   brevo_sender_email: '',
   brevo_recipient_email: '',
   brevo_enabled: 'false'
 })
 
 const loadSettings = async () => {
+  formError.value = ''
+  formSuccess.value = ''
   try {
     const data = await api.getSettings()
     if (data && typeof data === 'object') {
-      if (Array.isArray(data)) {
-        data.forEach(item => {
-          if (item && item.key) {
-            settings.value[item.key] = String(item.value ?? '')
-          }
-        })
-      } else {
-        Object.keys(data).forEach(k => {
-          if (!k.match(/^\d+$/) && data[k] !== undefined && data[k] !== null) {
-            settings.value[k] = String(data[k])
-          }
-        })
-      }
+      editableKeys.forEach(k => {
+        if (data[k] !== undefined && data[k] !== null) {
+          settings.value[k] = String(data[k])
+        }
+      })
     }
   } catch (err) {
-    console.error('Ayarlar yuklenemedi:', err)
+    formError.value = err.response?.data?.error || 'Ayarlar yüklenemedi.'
   }
 }
 
@@ -339,24 +401,27 @@ const sendTestAlert = async (channel) => {
 
 const saveSettings = async () => {
   isSaving.value = true
+  formError.value = ''
+  formSuccess.value = ''
   try {
     const payload = {}
-    for (const [k, v] of Object.entries(settings.value)) {
-      if (!k.match(/^\d+$/) && v !== undefined && v !== null) {
-        payload[k] = String(v)
+    for (const k of editableKeys) {
+      if (settings.value[k] !== undefined && settings.value[k] !== null) {
+        payload[k] = String(settings.value[k])
       }
     }
     await api.updateSettings(payload)
     emit('saved')
     emit('close')
   } catch (err) {
-    alert('Ayar kaydetme hatası: ' + (err.response?.data?.error || err.message))
+    formError.value = 'Ayar kaydetme hatası: ' + (err.response?.data?.error || err.message)
   } finally {
     isSaving.value = false
   }
 }
 
 const downloadBackup = async () => {
+  formError.value = ''
   try {
     const bundle = await api.exportBackup()
     const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' })
@@ -367,24 +432,38 @@ const downloadBackup = async () => {
     a.click()
     URL.revokeObjectURL(url)
   } catch (err) {
-    alert('Yedek alma hatası: ' + err.message)
+    formError.value = 'Yedek alma hatası: ' + (err.response?.data?.error || err.message)
   }
 }
 
 const handleFileRestore = (e) => {
-  const file = e.target.files[0]
+  const file = e.target.files?.[0]
   if (!file) return
+  formError.value = ''
+  formSuccess.value = ''
+
+  if (file.size > 50 * 1024 * 1024) {
+    formError.value = 'Yedek dosyası 50 MB sınırını aşıyor.'
+    e.target.value = ''
+    return
+  }
+  if (!confirm('Yedekteki ayar ve cihaz kayıtları mevcut yapılandırmaya uygulansın mı?')) {
+    e.target.value = ''
+    return
+  }
 
   const reader = new FileReader()
   reader.onload = async (evt) => {
     try {
       const bundle = JSON.parse(evt.target.result)
       await api.importBackup(bundle)
-      alert('Yedek başarıyla geri yüklendi!')
+      formSuccess.value = 'Yedek başarıyla geri yüklendi!'
       emit('saved')
       emit('close')
     } catch (err) {
-      alert('Geri yükleme hatası: ' + (err.response?.data?.error || err.message))
+      formError.value = 'Geri yükleme hatası: ' + (err.response?.data?.error || err.message)
+    } finally {
+      e.target.value = ''
     }
   }
   reader.readAsText(file)

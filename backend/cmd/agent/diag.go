@@ -14,37 +14,52 @@ import (
 	"time"
 )
 
+func normalizeApplianceInput(raw string) (string, bool) {
+	val := strings.TrimSpace(raw)
+	if val == "" {
+		return "", false
+	}
+	if !strings.HasPrefix(val, "http://") && !strings.HasPrefix(val, "https://") {
+		val = "https://" + val
+	}
+	u, err := url.Parse(val)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+		return "", false
+	}
+	host := u.Host
+	if u.Port() == "" {
+		host = net.JoinHostPort(u.Hostname(), "3800")
+	}
+	return u.Scheme + "://" + host, true
+}
+
 // runDiagnostics executes an interactive diagnostics probe and service control console
 func runDiagnostics(serverURL, token string) {
+	scanner := bufio.NewScanner(os.Stdin)
+
 	// 1. Resolve server URL
+	isLocalDefault := func(u string) bool {
+		return u == "" || u == "http://127.0.0.1:3800" || u == "https://127.0.0.1:3800"
+	}
 	targetURL := serverURL
-	if targetURL == "" || targetURL == "http://127.0.0.1:3800" {
-		savedURL := loadServerURL()
-		if savedURL != "" {
+	if isLocalDefault(targetURL) {
+		if savedURL := loadServerURL(); savedURL != "" {
 			targetURL = savedURL
 		}
 	}
-	if targetURL == "" || targetURL == "http://127.0.0.1:3800" {
+	if isLocalDefault(targetURL) {
 		fmt.Println("[!] GNNwatchtower Appliance adresi yapilandirilmamis.")
 		fmt.Print("    Lutfen Sunucu Adresini Giriniz (Orn: https://watchtower.example:3800): ")
-		scanner := bufio.NewScanner(os.Stdin)
 		if scanner.Scan() {
-			val := strings.TrimSpace(scanner.Text())
-			if val != "" {
-				if !strings.HasPrefix(val, "http://") && !strings.HasPrefix(val, "https://") {
-					val = "http://" + val
-				}
-				if !strings.Contains(val[7:], ":") {
-					val = val + ":3800"
-				}
-				targetURL = val
+			if clean, ok := normalizeApplianceInput(scanner.Text()); ok {
+				targetURL = clean
 				saveServerURL(targetURL)
 				fmt.Printf("[OK] Sunucu adresi kaydedildi: %s\n\n", targetURL)
 			}
 		}
 	}
 	if targetURL == "" {
-		targetURL = "http://127.0.0.1:3800"
+		targetURL = "https://127.0.0.1:3800"
 	}
 
 	// 2. Resolve token
@@ -68,7 +83,6 @@ func runDiagnostics(serverURL, token string) {
 		fmt.Println("----------------------------------------------------------------------")
 		fmt.Print(" Seciminiz [0-7]: ")
 
-		scanner := bufio.NewScanner(os.Stdin)
 		if !scanner.Scan() {
 			break
 		}
@@ -76,6 +90,7 @@ func runDiagnostics(serverURL, token string) {
 
 		switch choice {
 		case "1":
+			resolvedToken = loadAgentKey()
 			continue
 		case "2":
 			fmt.Println("\n[*] Servis baslatiliyor...")
@@ -113,20 +128,13 @@ func runDiagnostics(serverURL, token string) {
 			fmt.Printf("\n[i] Mevcut Sunucu Adresi: %s\n", targetURL)
 			fmt.Print("    Yeni Sunucu Adresini Giriniz (Orn: https://watchtower.example:3800): ")
 			if scanner.Scan() {
-				val := strings.TrimSpace(scanner.Text())
-				if val != "" {
-					if !strings.HasPrefix(val, "http://") && !strings.HasPrefix(val, "https://") {
-						val = "http://" + val
-					}
-					u, err := url.Parse(val)
-					if err == nil && u.Host != "" {
-						cleanVal := u.Scheme + "://" + u.Host
-						targetURL = cleanVal
-						saveServerURL(targetURL)
-						fmt.Printf("[OK] Yeni sunucu adresi kaydedildi ve servise yansitildi: %s\n", targetURL)
-					} else {
-						fmt.Println("[HATA] Gecersiz URL bicimi.")
-					}
+				if cleanVal, ok := normalizeApplianceInput(scanner.Text()); ok {
+					targetURL = cleanVal
+					saveServerURL(targetURL)
+					fmt.Printf("[OK] Yeni sunucu adresi kaydedildi ve servise yansitildi: %s\n", targetURL)
+					fmt.Println("[i] Degisikligin aktif olmasi icin [4] ile servisi yeniden baslatin.")
+				} else {
+					fmt.Println("[HATA] Gecersiz URL bicimi.")
 				}
 			}
 			time.Sleep(1 * time.Second)
@@ -174,6 +182,16 @@ func printDiagnosticReport(serverURL, token string) {
 	machUUID := getMachineUUID()
 	if machUUID != "" {
 		fmt.Printf("[i] Makine Donanim Kimlik: %s\n", machUUID)
+	}
+	if _, err := os.Stat(trustPath()); err == nil {
+		fmt.Printf("[✓] TLS Sertifika Guveni : Sabitli (%s)\n", trustPath())
+	} else {
+		fmt.Println("[!] TLS Sertifika Guveni : Yok (Sistem CA veya imzali gecis bekleniyor)")
+	}
+	if loadSignerKey() != nil {
+		fmt.Printf("[✓] Ed25519 Imza Anahtari: Kayitli (%s)\n", getSignerKeyPath())
+	} else {
+		fmt.Println("[!] Ed25519 Imza Anahtari: Yok (Paneldeki kurulum komutuyla yuklenmeli)")
 	}
 
 	// 3. TCP Port Probe (Check Firewall / Port 3800)

@@ -1,5 +1,5 @@
 <template>
-  <div v-if="isOpen" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+  <div v-if="isOpen" @click.self="$emit('close')" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
     <div class="bg-[#141820] border border-[#232936] rounded-lg max-w-2xl w-full flex flex-col shadow-2xl overflow-hidden text-xs">
       <!-- Header -->
       <div class="p-4 border-b border-[#232936] flex items-center justify-between">
@@ -81,10 +81,16 @@
             </button>
           </div>
           <div class="p-2.5 rounded bg-[#0c0e12] border border-[#232936] font-mono text-[11px] text-txt-primary select-all break-all">
-            {{ windowsCmd || installError || 'Kurulum hazırlanıyor…' }}
+            {{ windowsCmd || windowsError || installError || 'Kurulum hazırlanıyor…' }}
           </div>
+          <details v-if="windowsScript" class="rounded border border-[#232936] bg-[#0c0e12] text-[10px]">
+            <summary class="px-2.5 py-1.5 cursor-pointer text-txt-secondary hover:text-white select-none">
+              Kurulum betiği içeriğini açık metin olarak incele (PowerShell)
+            </summary>
+            <pre class="p-2.5 border-t border-[#232936] text-txt-muted overflow-x-auto max-h-48 whitespace-pre-wrap">{{ windowsScript }}</pre>
+          </details>
           <p class="text-[10px] text-txt-muted">
-            Kurulum betiği PowerShell’de çalışır; ajan dosyası diske indirilir ve Windows hizmeti olarak kaydedilir.
+            Kurulum betiği PowerShell’de çalışır; ajan dosyası HTTPS üzerinden doğrulanarak indirilir ve Windows hizmeti olarak kaydedilir.
           </p>
         </div>
 
@@ -101,8 +107,14 @@
             </button>
           </div>
           <div class="p-2.5 rounded bg-[#0c0e12] border border-[#232936] font-mono text-[11px] text-txt-primary select-all break-all">
-            {{ linuxCmd || installError || 'Kurulum hazırlanıyor…' }}
+            {{ linuxCmd || linuxError || installError || 'Kurulum hazırlanıyor…' }}
           </div>
+          <details v-if="linuxScript" class="rounded border border-[#232936] bg-[#0c0e12] text-[10px]">
+            <summary class="px-2.5 py-1.5 cursor-pointer text-txt-secondary hover:text-white select-none">
+              Kurulum betiği içeriğini açık metin olarak incele (Bash)
+            </summary>
+            <pre class="p-2.5 border-t border-[#232936] text-txt-muted overflow-x-auto max-h-48 whitespace-pre-wrap">{{ linuxScript }}</pre>
+          </details>
           <p class="text-[10px] text-txt-muted">
             * `/opt/gnnwatchtower-agent` altına yerleştirilir ve `/etc/systemd/system/gnnwatchtower-agent.service` olarak arka planda başlatılır.
           </p>
@@ -157,19 +169,44 @@ const activeMethod = ref('powershell')
 const enrollmentKey = ref('')
 const linuxScript = ref('')
 const windowsScript = ref('')
+const linuxError = ref('')
+const windowsError = ref('')
 const installError = ref('')
 
 let requestEpoch = 0
 watch(() => props.isOpen, async open => {
- const epoch = ++requestEpoch
- enrollmentKey.value = ''; linuxScript.value = ''; windowsScript.value = ''; installError.value = ''; copied.value = ''; activeMethod.value = 'powershell'
- if (!open) return
- try {
-  const [settings, linux, windows] = await Promise.all([api.getSettings(), api.getLinuxAgentScript(), api.getWindowsAgentScript()])
+  const epoch = ++requestEpoch
+  enrollmentKey.value = ''
+  linuxScript.value = ''
+  windowsScript.value = ''
+  linuxError.value = ''
+  windowsError.value = ''
+  installError.value = ''
+  copied.value = ''
+  activeMethod.value = 'powershell'
+  if (!open) return
+  const [settingsRes, linuxRes, windowsRes] = await Promise.allSettled([
+    api.getSettings(),
+    api.getLinuxAgentScript(),
+    api.getWindowsAgentScript()
+  ])
   if (epoch !== requestEpoch || !props.isOpen) return
-  enrollmentKey.value = settings.agent_enrollment_key || ''; linuxScript.value=linux; windowsScript.value=windows
- } catch(err) { if(epoch===requestEpoch && props.isOpen) installError.value=err.response?.data?.error || 'Kurulum betiği hazırlanamadı.' }
-
+  if (settingsRes.status === 'fulfilled') {
+    enrollmentKey.value = settingsRes.value?.agent_enrollment_key || ''
+  }
+  if (linuxRes.status === 'fulfilled') {
+    linuxScript.value = linuxRes.value
+  } else {
+    linuxError.value = linuxRes.reason?.response?.data?.error || 'Linux kurulum betiği hazırlanamadı (sunucuda Linux ajan ikilisi eksik olabilir).'
+  }
+  if (windowsRes.status === 'fulfilled') {
+    windowsScript.value = windowsRes.value
+  } else {
+    windowsError.value = windowsRes.reason?.response?.data?.error || 'Windows kurulum betiği hazırlanamadı (sunucuda Windows ajan ikilisi eksik olabilir).'
+  }
+  if (!linuxScript.value && !windowsScript.value) {
+    installError.value = windowsError.value || linuxError.value || 'Kurulum betiği hazırlanamadı.'
+  }
 }, { immediate: true })
 onUnmounted(() => { requestEpoch++; enrollmentKey.value = ''; linuxScript.value=''; windowsScript.value=''; copied.value = '' })
 

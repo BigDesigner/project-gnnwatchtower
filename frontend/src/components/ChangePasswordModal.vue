@@ -37,6 +37,19 @@
             type="password"
             required 
             minlength="8"
+            autocomplete="new-password"
+            class="bg-[#0c0e12] border border-[#232936] rounded px-3 py-1.5 text-txt-primary focus:outline-none focus:border-blue-500"
+          />
+        </div>
+
+        <div class="flex flex-col gap-1">
+          <label class="text-txt-muted font-medium">Yeni Parola (Tekrar)</label>
+          <input 
+            v-model="confirmPassword" 
+            type="password"
+            required 
+            minlength="8"
+            autocomplete="new-password"
             class="bg-[#0c0e12] border border-[#232936] rounded px-3 py-1.5 text-txt-primary focus:outline-none focus:border-blue-500"
           />
         </div>
@@ -45,17 +58,23 @@
           {{ errorMsg }}
         </div>
 
-        <div class="pt-3 border-t border-[#232936] flex items-center justify-end gap-2 mt-1">
-          <button v-if="!forced" type="button" @click="$emit('close')" class="px-3 py-1.5 rounded text-txt-secondary hover:text-white">
-            İptal
+        <div class="pt-3 border-t border-[#232936] flex items-center justify-between gap-2 mt-1">
+          <button v-if="forced" type="button" @click="$emit('logout')" class="px-3 py-1.5 rounded text-rose-400 hover:text-rose-300">
+            Çıkış Yap
           </button>
-          <button 
-            type="submit" 
-            :disabled="isSubmitting"
-            class="px-4 py-1.5 rounded font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white"
-          >
-            {{ isSubmitting ? 'Kaydediliyor...' : 'Parolayı Güncelle' }}
-          </button>
+          <span v-else></span>
+          <div class="flex items-center gap-2">
+            <button v-if="!forced" type="button" @click="$emit('close')" class="px-3 py-1.5 rounded text-txt-secondary hover:text-white">
+              İptal
+            </button>
+            <button 
+              type="submit" 
+              :disabled="isSubmitting"
+              class="px-4 py-1.5 rounded font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white"
+            >
+              {{ isSubmitting ? 'Kaydediliyor...' : 'Parolayı Güncelle' }}
+            </button>
+          </div>
         </div>
       </form>
     </div>
@@ -74,10 +93,11 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['close', 'password-changed'])
+const emit = defineEmits(['close', 'password-changed', 'logout'])
 
 const currentPassword = ref('')
 const newPassword = ref('')
+const confirmPassword = ref('')
 const isSubmitting = ref(false)
 const errorMsg = ref('')
 
@@ -86,13 +106,17 @@ const handleChangePassword = async () => {
     errorMsg.value = 'Yeni parola en az 8 karakter uzunluğunda olmalıdır.'
     return
   }
+  if (newPassword.value !== confirmPassword.value) {
+    errorMsg.value = 'Yeni parolalar birbiriyle eşleşmiyor.'
+    return
+  }
   isSubmitting.value = true
   errorMsg.value = ''
   try {
     await api.changePassword(currentPassword.value, newPassword.value)
-    alert('Parolanız başarıyla güncellendi!')
     currentPassword.value = ''
     newPassword.value = ''
+    confirmPassword.value = ''
     emit('password-changed')
     emit('close')
   } catch (err) {

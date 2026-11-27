@@ -62,20 +62,20 @@ func ensureSelfSignedCert(certPath, keyPath string) error {
 			CommonName:   "gnnwatchtower.local",
 		},
 		NotBefore:             time.Now().Add(-1 * time.Hour),
-		NotAfter:              time.Now().Add(10 * 365 * 24 * time.Hour), // 10 years
+		NotAfter:              time.Now().Add(820 * 24 * time.Hour), // Safari/macOS compliant (<= 825 days)
 		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
-		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("0.0.0.0")},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
 		DNSNames:              []string{"localhost", "gnnwatchtower", "gnnwatchtower.local"},
 	}
 
-	if hostname, err := os.Hostname(); err == nil {
+	if hostname, err := os.Hostname(); err == nil && hostname != "" {
 		template.DNSNames = append(template.DNSNames, hostname)
 	}
 	if addrs, err := net.InterfaceAddrs(); err == nil {
 		for _, a := range addrs {
-			if ipnet, ok := a.(*net.IPNet); ok {
+			if ipnet, ok := a.(*net.IPNet); ok && !ipnet.IP.IsUnspecified() && !ipnet.IP.IsLoopback() && !ipnet.IP.IsMulticast() {
 				template.IPAddresses = append(template.IPAddresses, ipnet.IP)
 			}
 		}
@@ -179,7 +179,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("[HATA] Parola güncellenemedi: %v", err)
 		}
-		_ = os.Remove("./data/initial_admin_password.txt")
+		_ = os.Remove(database.BootstrapPasswordPath)
 		log.Println("[GNNwatchtower Auth] ======================================================")
 		log.Println("[GNNwatchtower Auth] BAŞARILI: 'admin' kullanıcısının parolası güncellendi!")
 		log.Println("[GNNwatchtower Auth] Yeni belirlediğiniz parola ile doğrudan giriş yapabilirsiniz.")
@@ -187,8 +187,14 @@ func main() {
 		return
 	}
 
+	dataDir := filepath.Dir(dbPath)
+	backupDir := filepath.Join(filepath.Dir(dataDir), "backups")
+	if dataDir == "." || dataDir == "data" {
+		backupDir = "./backups"
+	}
+
 	// 3. Initialize Ed25519 Update Signer
-	if err := api.InitUpdateSigner("./data"); err != nil {
+	if err := api.InitUpdateSigner(dataDir); err != nil {
 		log.Fatalf("[FATAL] Failed initializing update signer: %v", err)
 	}
 
@@ -197,9 +203,9 @@ func main() {
 	defer poller.Stop()
 	log.Println("[GNNwatchtower Core] Polling Engine started (15s baseline interval)")
 
-	// 4. Start Nightly Automated Backup Worker (03:00 Backup Rotation)
-	backup.StartDailyBackupScheduler("./backups")
-	log.Println("[GNNwatchtower Core] Nightly 03:00 Backup Scheduler started")
+	// 4. Start Nightly Automated Backup Worker (03:00 Backup Rotation + Metrics Retention)
+	backup.StartDailyBackupScheduler(backupDir)
+	log.Printf("[GNNwatchtower Core] Nightly 03:00 Backup Scheduler started (%s)", backupDir)
 
 	// 5. Mount Embedded Web UI Assets (dist/)
 	var webFS fs.FS
@@ -225,11 +231,11 @@ func main() {
 	// One port: authenticated APIs require TLS; legacy trust bootstrap contains no secrets.
 	certFile := os.Getenv("TLS_CERT_FILE")
 	if certFile == "" {
-		certFile = "./data/cert.pem"
+		certFile = filepath.Join(dataDir, "cert.pem")
 	}
 	keyFile := os.Getenv("TLS_KEY_FILE")
 	if keyFile == "" {
-		keyFile = "./data/key.pem"
+		keyFile = filepath.Join(dataDir, "key.pem")
 	}
 	if err := ensureSelfSignedCert(certFile, keyFile); err != nil {
 		log.Fatal(err)

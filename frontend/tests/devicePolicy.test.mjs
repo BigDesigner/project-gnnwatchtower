@@ -9,7 +9,10 @@ test('three categories are disjoint and all visible menus are Turkish',()=>{
 })
 test('unknown, stale and suspended observations do not become healthy',()=>{
  assert.equal(observation({...base,last_checked_at:null},now),'unknown')
- assert.equal(observation({...base,last_checked_at:new Date(now-120000).toISOString()},now),'stale')
+ // ICMP minimum cadence is 60s -> stale after 2*60+30 = 150s
+ assert.equal(observation({...base,last_checked_at:new Date(now-151000).toISOString()},now),'stale')
+ // Server/website minimum cadence is 15s -> stale after 2*15+30 = 60s
+ assert.equal(observation({...base,monitoring_mode:'server',last_checked_at:new Date(now-61000).toISOString()},now),'stale')
  assert.equal(observation({...base,monitoring_profile:'maintenance'},now),'maintenance')
  assert.equal(observation({...base,monitoring_profile:'paused'},now),'paused')
  assert.equal(observation(base,now),'online')

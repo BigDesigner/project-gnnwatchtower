@@ -95,6 +95,12 @@ func (t retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		req = clone
 	}
 }
+var sharedNotificationClient = &http.Client{
+	Timeout:       25 * time.Second,
+	Transport:     retryTransport{netpolicy.Transport()},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
 func notificationClient() *http.Client {
-	return &http.Client{Timeout: 25 * time.Second, Transport: retryTransport{netpolicy.Transport()}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return sharedNotificationClient
 }

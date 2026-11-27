@@ -17,6 +17,7 @@
           <input 
             v-model="username" 
             required 
+            autofocus
             placeholder="Kullanıcı Adı"
             autocomplete="username"
             class="bg-[#0c0e12] border border-[#232936] rounded px-3 py-2 text-txt-primary focus:outline-none focus:border-blue-500"
@@ -25,14 +26,24 @@
 
         <div class="flex flex-col gap-1">
           <label class="text-txt-muted font-medium">Parola</label>
-          <input 
-            v-model="password" 
-            type="password"
-            required 
-            placeholder="••••••••"
-            autocomplete="current-password"
-            class="bg-[#0c0e12] border border-[#232936] rounded px-3 py-2 text-txt-primary focus:outline-none focus:border-blue-500"
-          />
+          <div class="relative">
+            <input 
+              v-model="password" 
+              :type="showPassword ? 'text' : 'password'"
+              required 
+              placeholder="••••••••"
+              autocomplete="current-password"
+              class="w-full bg-[#0c0e12] border border-[#232936] rounded pl-3 pr-9 py-2 text-txt-primary focus:outline-none focus:border-blue-500"
+            />
+            <button
+              type="button"
+              @click="showPassword = !showPassword"
+              class="absolute right-2.5 top-1/2 -translate-y-1/2 text-txt-muted hover:text-white"
+              aria-label="Parolayı göster/gizle"
+            >
+              <span class="material-symbols-outlined text-[16px]">{{ showPassword ? 'visibility_off' : 'visibility' }}</span>
+            </button>
+          </div>
         </div>
 
         <div v-if="errorMessage" class="p-2 rounded bg-rose-500/10 border border-rose-500/20 text-rose-400 text-[11px]">
@@ -63,6 +74,7 @@ const emit = defineEmits(['logged-in'])
 
 const username = ref('')
 const password = ref('')
+const showPassword = ref(false)
 const isSubmitting = ref(false)
 const errorMessage = ref('')
 

@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
+
+var macAddressRegex = regexp.MustCompile(`^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$`)
 
 const (
 	ModeServer  = "server"
@@ -47,6 +50,10 @@ func ValidIP(address string) bool {
 // It performs no DNS lookup or network activity.
 func NormalizeDevice(d *Device) error {
 	d.Name, d.IPAddress = strings.TrimSpace(d.Name), strings.TrimSpace(d.IPAddress)
+	d.MACAddress = strings.TrimSpace(d.MACAddress)
+	if d.MACAddress != "" && !macAddressRegex.MatchString(d.MACAddress) {
+		return fmt.Errorf("Geçersiz MAC adresi biçimi (Örn: AA:BB:CC:DD:EE:FF)")
+	}
 	d.DeviceType = strings.ToLower(strings.TrimSpace(d.DeviceType))
 	if d.DeviceType == "" {
 		d.DeviceType = "other"

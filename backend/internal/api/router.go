@@ -2,10 +2,11 @@ package api
 
 import (
 	"io/fs"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 
-	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 
 	"gnnwatchtower/internal/version"
@@ -21,11 +22,87 @@ func MaxBodySizeMiddleware(maxBytes int64) gin.HandlerFunc {
 	}
 }
 
+// CORSMiddleware restricts cross-origin access to same-origin requests and local loopback development.
+// Untrusted third-party origins are blocked from reading API responses (defense against intranet probing).
+func CORSMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		origin := c.GetHeader("Origin")
+		if origin != "" {
+			if isAllowedOrigin(origin, c.Request.Host) {
+				c.Header("Access-Control-Allow-Origin", origin)
+				c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+				c.Header("Access-Control-Allow-Headers", "Origin, Content-Type, Accept, Authorization, X-Agent-Token, X-Enrollment-Key")
+				c.Header("Access-Control-Max-Age", "43200")
+			} else if c.Request.Method == http.MethodOptions {
+				c.AbortWithStatus(http.StatusForbidden)
+				return
+			}
+		}
+
+		if c.Request.Method == http.MethodOptions {
+			c.AbortWithStatus(http.StatusNoContent)
+			return
+		}
+
+		c.Next()
+	}
+}
+
+func isAllowedOrigin(originHeader, reqHost string) bool {
+	if originHeader == "" {
+		return false
+	}
+	u, err := url.Parse(originHeader)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	hostname := u.Hostname()
+	// Allow loopback on any port for local dev and CLI tooling
+	if hostname == "localhost" || hostname == "127.0.0.1" || hostname == "::1" {
+		return true
+	}
+	// Allow same host (with or without port)
+	if strings.EqualFold(u.Host, reqHost) {
+		return true
+	}
+	reqHostname := reqHost
+	if h, _, err := net.SplitHostPort(reqHost); err == nil {
+		reqHostname = h
+	}
+	return strings.EqualFold(hostname, reqHostname)
+}
+
+// SecurityHeadersMiddleware attaches baseline HTTP security headers to all responses.
+func SecurityHeadersMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("X-Frame-Options", "DENY")
+		c.Header("Referrer-Policy", "no-referrer")
+		if c.Request.TLS != nil {
+			c.Header("Strict-Transport-Security", "max-age=31536000")
+		}
+		c.Next()
+	}
+}
+
+func isSafeRedirectHost(host string) bool {
+	if host == "" || len(host) > 255 {
+		return false
+	}
+	for _, r := range host {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == ':' || r == '-' || r == '[' || r == ']') {
+			return false
+		}
+	}
+	return true
+}
+
 // SetupRouter configures all REST routes, middleware, and web UI handlers
 func SetupRouter(webFS fs.FS) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.Use(gin.Recovery())
+	r.Use(SecurityHeadersMiddleware())
 	r.Use(func(c *gin.Context) {
 		if c.Request.TLS != nil {
 			c.Next()
@@ -36,6 +113,10 @@ func SetupRouter(webFS fs.FS) *gin.Engine {
 			return
 		}
 		if c.Request.Method == "GET" && !strings.HasPrefix(c.Request.URL.Path, "/api/") {
+			if !isSafeRedirectHost(c.Request.Host) {
+				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Geçersiz Host başlığı"})
+				return
+			}
 			c.Redirect(308, "https://"+c.Request.Host+c.Request.URL.RequestURI())
 			c.Abort()
 			return
@@ -45,12 +126,8 @@ func SetupRouter(webFS fs.FS) *gin.Engine {
 	// Fix R04: Do not trust arbitrary X-Forwarded-For headers from untrusted direct connections
 	_ = r.SetTrustedProxies(nil)
 
-	// Relaxed CORS for dev and embedded production
-	corsConfig := cors.DefaultConfig()
-	corsConfig.AllowAllOrigins = true
-	corsConfig.AllowHeaders = []string{"Origin", "Content-Type", "Accept", "Authorization", "X-Agent-Token", "X-Enrollment-Key"}
-	corsConfig.AllowMethods = []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"}
-	r.Use(cors.New(corsConfig))
+	// Context-aware origin validation
+	r.Use(CORSMiddleware())
 
 	api := r.Group("/api")
 	// Global 2MB payload ceiling for general API routes

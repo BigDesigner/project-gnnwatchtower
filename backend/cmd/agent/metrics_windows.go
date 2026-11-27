@@ -15,9 +15,65 @@ var (
 	procGetSystemTimes       = modkernel32.NewProc("GetSystemTimes")
 	procGetDiskFreeSpaceExW  = modkernel32.NewProc("GetDiskFreeSpaceExW")
 
-	modiphlpapi    = syscall.NewLazyDLL("iphlpapi.dll")
-	procGetIfTable = modiphlpapi.NewProc("GetIfTable")
+	modiphlpapi      = syscall.NewLazyDLL("iphlpapi.dll")
+	procGetIfTable   = modiphlpapi.NewProc("GetIfTable")
+	procGetIfTable2  = modiphlpapi.NewProc("GetIfTable2")
+	procFreeMibTable = modiphlpapi.NewProc("FreeMibTable")
 )
+
+type winGUID struct {
+	Data1 uint32
+	Data2 uint16
+	Data3 uint16
+	Data4 [8]byte
+}
+
+// mibIfRow2 matches Windows SDK MIB_IF_ROW2 (1352 bytes on amd64) for 64-bit network counters.
+type mibIfRow2 struct {
+	InterfaceLuid               uint64
+	InterfaceIndex              uint32
+	InterfaceGuid               winGUID
+	Alias                       [257]uint16
+	Description                 [257]uint16
+	PhysicalAddressLength       uint32
+	PhysicalAddress             [32]byte
+	PermanentPhysicalAddress    [32]byte
+	Mtu                         uint32
+	Type                        uint32
+	TunnelType                  uint32
+	MediaType                   uint32
+	PhysicalMediumType          uint32
+	AccessType                  uint32
+	DirectionType               uint32
+	InterfaceAndOperStatusFlags byte
+	_                           [3]byte
+	OperStatus                  uint32
+	AdminStatus                 uint32
+	MediaConnectState           uint32
+	NetworkGuid                 winGUID
+	ConnectionType              uint32
+	_                           uint32
+	TransmitLinkSpeed           uint64
+	ReceiveLinkSpeed            uint64
+	InOctets                    uint64
+	InUcastPkts                 uint64
+	InNUcastPkts                uint64
+	InDiscards                  uint64
+	InErrors                    uint64
+	InUnknownProtos             uint64
+	InUcastOctets               uint64
+	InMulticastOctets           uint64
+	InBroadcastOctets           uint64
+	OutOctets                   uint64
+	OutUcastPkts                uint64
+	OutNUcastPkts               uint64
+	OutDiscards                 uint64
+	OutErrors                   uint64
+	OutUcastOctets              uint64
+	OutMulticastOctets          uint64
+	OutBroadcastOctets          uint64
+	OutQLen                     uint64
+}
 
 type memoryStatusEx struct {
 	cbSize                  uint32
@@ -127,36 +183,12 @@ func getSystemMetrics() (cpuPct float64, ramPct float64, diskPct float64, netRx 
 }
 
 func getWindowsNetwork() (rxKBps float64, txKBps float64) {
-	var size uint32
-	// First call to determine buffer size
-	procGetIfTable.Call(0, uintptr(unsafe.Pointer(&size)), 0)
-	if size == 0 {
-		return 0, 0
-	}
-
-	buf := make([]byte, size)
-	ret, _, _ := procGetIfTable.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 0)
-	if ret != 0 || len(buf) < 4 {
-		return 0, 0
-	}
-
-	numEntries := binary.LittleEndian.Uint32(buf[0:4])
-	const rowSize = 860
-	var totalRx, totalTx uint64
-
-	for i := uint32(0); i < numEntries; i++ {
-		offset := 4 + int(i)*rowSize
-		if offset+584 > len(buf) {
-			break
+	totalRx, totalTx, ok := readWindowsNetOctets64()
+	if !ok {
+		totalRx, totalTx, ok = readWindowsNetOctets32()
+		if !ok {
+			return 0, 0
 		}
-		ifType := binary.LittleEndian.Uint32(buf[offset+520 : offset+524])
-		if ifType == 24 { // Loopback
-			continue
-		}
-		inOctets := uint64(binary.LittleEndian.Uint32(buf[offset+556 : offset+560]))
-		outOctets := uint64(binary.LittleEndian.Uint32(buf[offset+580 : offset+584]))
-		totalRx += inOctets
-		totalTx += outOctets
 	}
 
 	now := time.Now()
@@ -172,4 +204,74 @@ func getWindowsNetwork() (rxKBps float64, txKBps float64) {
 	prevWinNetTx = totalTx
 	prevWinNetTime = now
 	return rxKBps, txKBps
+}
+
+type mibIfTable2 struct {
+	NumEntries uint32
+	_          uint32
+	Table      [1]mibIfRow2
+}
+
+func readWindowsNetOctets64() (uint64, uint64, bool) {
+	if procGetIfTable2.Find() != nil || procFreeMibTable.Find() != nil {
+		return 0, 0, false
+	}
+	var table *mibIfTable2
+	ret, _, _ := procGetIfTable2.Call(uintptr(unsafe.Pointer(&table)))
+	if ret != 0 || table == nil {
+		return 0, 0, false
+	}
+	defer procFreeMibTable.Call(uintptr(unsafe.Pointer(table)))
+
+	if table.NumEntries == 0 {
+		return 0, 0, true
+	}
+	rows := unsafe.Slice(&table.Table[0], table.NumEntries)
+	var totalRx, totalTx uint64
+
+	for i := range rows {
+		row := &rows[i]
+		// Skip loopback (24), tunnel (131), filter/MUX virtual layers (bit 1 = 0x02), and non-operational interfaces
+		if row.Type == 24 || row.Type == 131 || (row.InterfaceAndOperStatusFlags&0x02) != 0 || row.OperStatus != 1 {
+			continue
+		}
+		totalRx += row.InOctets
+		totalTx += row.OutOctets
+	}
+	return totalRx, totalTx, true
+}
+
+func readWindowsNetOctets32() (uint64, uint64, bool) {
+	var size uint32
+	procGetIfTable.Call(0, uintptr(unsafe.Pointer(&size)), 0)
+	if size == 0 {
+		return 0, 0, false
+	}
+
+	buf := make([]byte, size)
+	ret, _, _ := procGetIfTable.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 0)
+	if ret != 0 || len(buf) < 4 {
+		return 0, 0, false
+	}
+
+	numEntries := binary.LittleEndian.Uint32(buf[0:4])
+	const rowSize = 860
+	var totalRx, totalTx uint64
+
+	for i := uint32(0); i < numEntries; i++ {
+		offset := 4 + int(i)*rowSize
+		if offset+580 > len(buf) {
+			break
+		}
+		// MIB_IFROW exact offsets: wszName[256]=0..511, dwIndex=512, dwType=516, dwInOctets=552, dwOutOctets=576
+		ifType := binary.LittleEndian.Uint32(buf[offset+516 : offset+520])
+		if ifType == 24 { // Loopback
+			continue
+		}
+		inOctets := uint64(binary.LittleEndian.Uint32(buf[offset+552 : offset+556]))
+		outOctets := uint64(binary.LittleEndian.Uint32(buf[offset+576 : offset+580]))
+		totalRx += inOctets
+		totalTx += outOctets
+	}
+	return totalRx, totalTx, true
 }

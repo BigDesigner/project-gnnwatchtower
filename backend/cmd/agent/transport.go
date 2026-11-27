@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"gnnwatchtower/internal/tlsbootstrap"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -33,6 +35,7 @@ func migrationTrust(server *url.URL) error {
 		return e
 	}
 	target := *server
+	target.Scheme = "http"
 	target.Path = "/api/agent/signer-key"
 	target.RawQuery = "nonce=" + hex.EncodeToString(nonce)
 	target.User = nil
@@ -51,7 +54,7 @@ func migrationTrust(server *url.URL) error {
 	if e = json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&bundle); e != nil {
 		return e
 	}
-	if bundle.Authority != server.Host || bundle.Nonce != hex.EncodeToString(nonce) || !bundle.Verify(key) {
+	if !strings.EqualFold(bundle.Authority, server.Host) || bundle.Nonce != hex.EncodeToString(nonce) || !bundle.Verify(key) {
 		return fmt.Errorf("TLS trust signature mismatch")
 	}
 	certs := x509.NewCertPool()
@@ -76,44 +79,74 @@ func migrationTrust(server *url.URL) error {
 	return os.Rename(f.Name(), trustPath())
 }
 
+func buildTrustedTransport(host string, forceRefresh bool, server *url.URL) (*http.Transport, error) {
+	trustMu.Lock()
+	defer trustMu.Unlock()
+	if !forceRefresh && trustedAgentTransport != nil && trustOrigin == host {
+		return trustedAgentTransport, nil
+	}
+	pemData, _ := os.ReadFile(trustPath())
+	if (forceRefresh || len(bytes.TrimSpace(pemData)) == 0) && loadSignerKey() != nil {
+		if e := migrationTrust(server); e != nil {
+			if forceRefresh || server.Scheme == "http" {
+				return nil, e
+			}
+		} else {
+			pemData, _ = os.ReadFile(trustPath())
+		}
+	}
+	roots, e := x509.SystemCertPool()
+	if e != nil {
+		roots = x509.NewCertPool()
+	}
+	if len(pemData) > 0 && !roots.AppendCertsFromPEM(pemData) {
+		return nil, fmt.Errorf("invalid appliance TLS trust file")
+	}
+	if trustedAgentTransport != nil {
+		trustedAgentTransport.CloseIdleConnections()
+	}
+	trustedAgentTransport = &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 10 * time.Second}
+	trustOrigin = host
+	return trustedAgentTransport, nil
+}
+
 type tlsOnlyTransport struct{}
 
 func (tlsOnlyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if (r.URL.Scheme != "https" && r.URL.Scheme != "http") || r.URL.User != nil {
 		return nil, fmt.Errorf("invalid appliance URL")
 	}
-	trustMu.Lock()
-	if trustedAgentTransport == nil || trustOrigin != r.URL.Host {
-		pemData, _ := os.ReadFile(trustPath())
-		if len(bytes.TrimSpace(pemData)) == 0 && r.URL.Scheme == "http" {
-			if e := migrationTrust(r.URL); e != nil {
-				trustMu.Unlock()
-				return nil, e
-			}
-			pemData, _ = os.ReadFile(trustPath())
-		}
-		roots, e := x509.SystemCertPool()
-		if e != nil {
-			roots = x509.NewCertPool()
-		}
-		if len(pemData) > 0 && !roots.AppendCertsFromPEM(pemData) {
-			trustMu.Unlock()
-			return nil, fmt.Errorf("invalid appliance TLS trust file")
-		}
-		if trustedAgentTransport != nil {
-			trustedAgentTransport.CloseIdleConnections()
-		}
-		trustedAgentTransport = &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 10 * time.Second}
-		trustOrigin = r.URL.Host
+	transport, err := buildTrustedTransport(r.URL.Host, false, r.URL)
+	if err != nil {
+		return nil, err
 	}
-	transport := trustedAgentTransport
-	trustMu.Unlock()
 	request := r.Clone(r.Context())
 	target := *r.URL
 	target.Scheme = "https"
 	request.URL = &target
 	// HTTP-configured legacy agents send credentials only after a verified TLS handshake.
-	return transport.RoundTrip(request)
+	resp, err := transport.RoundTrip(request)
+	if err != nil {
+		var unknownAuth x509.UnknownAuthorityError
+		var certInvalid x509.CertificateInvalidError
+		if (errors.As(err, &unknownAuth) || errors.As(err, &certInvalid)) && loadSignerKey() != nil {
+			// Appliance may have rotated its TLS cert; refresh only if signed by our pinned Ed25519 signer.pub
+			refreshed, refErr := buildTrustedTransport(r.URL.Host, true, r.URL)
+			if refErr == nil {
+				retryReq := r.Clone(r.Context())
+				retryTarget := *r.URL
+				retryTarget.Scheme = "https"
+				retryReq.URL = &retryTarget
+				if r.GetBody != nil {
+					if body, bErr := r.GetBody(); bErr == nil {
+						retryReq.Body = body
+					}
+				}
+				return refreshed.RoundTrip(retryReq)
+			}
+		}
+	}
+	return resp, err
 }
 func sameAgentOrigin(req *http.Request, via []*http.Request) error {
 	if len(via) >= 5 || len(via) == 0 || req.URL.Scheme != "https" || req.URL.Host != via[0].URL.Host {

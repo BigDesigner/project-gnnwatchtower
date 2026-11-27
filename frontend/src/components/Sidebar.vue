@@ -1,5 +1,15 @@
 <template>
-  <aside class="fixed left-0 top-14 bottom-0 w-60 bg-[#0c0e12] border-r border-[#232936] z-30 flex flex-col justify-between p-4 select-none">
+  <!-- Mobile Backdrop -->
+  <div
+    v-if="mobileOpen"
+    @click="$emit('close-mobile')"
+    class="fixed inset-0 top-14 bg-black/60 backdrop-blur-xs z-20 lg:hidden"
+  ></div>
+
+  <aside
+    :class="mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'"
+    class="fixed left-0 top-14 bottom-0 w-60 bg-[#0c0e12] border-r border-[#232936] z-30 flex flex-col justify-between p-4 select-none transition-transform duration-200 ease-out"
+  >
     <div class="flex flex-col gap-6 overflow-y-auto pr-1">
       <!-- Section: İZLEME MERKEZİ -->
       <div class="flex flex-col gap-1">
@@ -109,17 +119,17 @@
         <span class="font-medium">Ağ Geçidi (ICMP)</span>
         <span 
           class="flex items-center gap-1 font-mono"
-          :class="gateway?.status === 'online' ? 'text-emerald-400' : 'text-rose-400'"
+          :class="gateway?.status === 'online' ? 'text-emerald-400' : gateway?.status === 'offline' ? 'text-rose-400' : 'text-txt-muted'"
         >
           <span 
             class="w-1.5 h-1.5 rounded-full" 
-            :class="gateway?.status === 'online' ? 'bg-emerald-400' : 'bg-rose-400'"
+            :class="gateway?.status === 'online' ? 'bg-emerald-400' : gateway?.status === 'offline' ? 'bg-rose-400' : 'bg-slate-500'"
           ></span>
-          {{ gateway?.status === 'online' ? 'Erişilebilir' : 'Ulaşılamıyor' }}
+          {{ gateway?.status === 'online' ? 'Erişilebilir' : gateway?.status === 'offline' ? 'Ulaşılamıyor' : 'Tanımsız' }}
         </span>
       </div>
       <div class="flex items-center justify-between font-mono text-[11px] text-txt-secondary">
-        <span>{{ gateway?.ip || '192.168.1.1' }}</span>
+        <span>{{ gateway?.ip || 'Ayarlanmadı' }}</span>
         <span>{{ gateway?.status === 'online' ? (gateway.latency_ms != null ? gateway.latency_ms + ' ms' : '< 1 ms') : '—' }}</span>
       </div>
       <div class="pt-1.5 border-t border-[#232936]/60 text-[10px] text-txt-muted leading-tight">
@@ -146,8 +156,12 @@ defineProps({
   gateway: {
     type: Object,
     default: () => null
+  },
+  mobileOpen: {
+    type: Boolean,
+    default: false
   }
 })
 
-defineEmits(['select-view', 'open-settings'])
+defineEmits(['select-view', 'open-settings', 'close-mobile'])
 </script>

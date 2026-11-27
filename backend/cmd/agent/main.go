@@ -151,11 +151,7 @@ func secureFilePermissions(path string) error {
 }
 
 func getSignerKeyPath() string {
-	dir := os.Getenv("ProgramFiles")
-	if dir != "" && runtime.GOOS == "windows" {
-		return fmt.Sprintf("%s\\GNNwatchtower-Agent\\signer.pub", dir)
-	}
-	return "/opt/gnnwatchtower-agent/signer.pub"
+	return filepath.Join(getAgentDir(), "signer.pub")
 }
 
 func loadSignerKey() ed25519.PublicKey {
@@ -180,12 +176,7 @@ func saveSignerKey(pubKeyHex string) error {
 		return fmt.Errorf("invalid Ed25519 public key")
 	}
 	keyPath := getSignerKeyPath()
-	dir := os.Getenv("ProgramFiles")
-	if dir != "" && runtime.GOOS == "windows" {
-		_ = os.MkdirAll(fmt.Sprintf("%s\\GNNwatchtower-Agent", dir), 0700)
-	} else if runtime.GOOS == "linux" {
-		_ = os.MkdirAll("/opt/gnnwatchtower-agent", 0700)
-	}
+	_ = os.MkdirAll(filepath.Dir(keyPath), 0700)
 	if err := os.WriteFile(keyPath, []byte(k), 0600); err != nil {
 		return err
 	}
@@ -194,12 +185,7 @@ func saveSignerKey(pubKeyHex string) error {
 
 func saveAgentKey(token string) error {
 	keyPath := getAgentKeyPath()
-	dir := os.Getenv("ProgramFiles")
-	if dir != "" && runtime.GOOS == "windows" {
-		_ = os.MkdirAll(fmt.Sprintf("%s\\GNNwatchtower-Agent", dir), 0700)
-	} else if runtime.GOOS == "linux" {
-		_ = os.MkdirAll("/opt/gnnwatchtower-agent", 0700)
-	}
+	_ = os.MkdirAll(filepath.Dir(keyPath), 0700)
 	if err := os.WriteFile(keyPath, []byte(token), 0600); err != nil {
 		return err
 	}
@@ -225,12 +211,7 @@ func saveEnrollKey(key string) error {
 		return nil
 	}
 	keyPath := getEnrollKeyPath()
-	dir := os.Getenv("ProgramFiles")
-	if dir != "" && runtime.GOOS == "windows" {
-		_ = os.MkdirAll(fmt.Sprintf("%s\\GNNwatchtower-Agent", dir), 0700)
-	} else if runtime.GOOS == "linux" {
-		_ = os.MkdirAll("/opt/gnnwatchtower-agent", 0700)
-	}
+	_ = os.MkdirAll(filepath.Dir(keyPath), 0700)
 	if err := os.WriteFile(keyPath, []byte(k), 0600); err != nil {
 		return err
 	}
@@ -241,7 +222,8 @@ func autoEnroll(serverURL, enrollKey string) (string, error) {
 	if enrollKey == "" {
 		enrollKey = loadEnrollKey()
 	}
-	log.Printf("[GNNwatchtower Agent] Token bulunamadi. Otomatik kayit (Auto-Enrollment) baslatiliyor...")
+	existingToken := loadAgentKey()
+	log.Printf("[GNNwatchtower Agent] Otomatik kayit / kimlik yenileme (Auto-Enrollment) baslatiliyor...")
 
 	hostname, _ := os.Hostname()
 	reqBody := map[string]interface{}{
@@ -255,13 +237,16 @@ func autoEnroll(serverURL, enrollKey string) (string, error) {
 		"machine_uuid":   getMachineUUID(),
 		"agent_version":  Version,
 	}
+	if existingToken != "" {
+		reqBody["agent_token"] = existingToken
+	}
 
 	jsonBytes, err := json.Marshal(reqBody)
 	if err != nil {
 		return "", err
 	}
 
-	enrollURL := fmt.Sprintf("%s/api/agent/enroll", serverURL)
+	enrollURL := fmt.Sprintf("%s/api/agent/enroll", strings.TrimRight(serverURL, "/"))
 	req, err := http.NewRequest("POST", enrollURL, bytes.NewBuffer(jsonBytes))
 	if err != nil {
 		return "", err
@@ -269,6 +254,9 @@ func autoEnroll(serverURL, enrollKey string) (string, error) {
 	req.Header.Set("Content-Type", "application/json")
 	if enrollKey != "" {
 		req.Header.Set("X-Enrollment-Key", enrollKey)
+	}
+	if existingToken != "" {
+		req.Header.Set("X-Agent-Token", existingToken)
 	}
 
 	client := &http.Client{Transport: tlsOnlyTransport{}, CheckRedirect: sameAgentOrigin, Timeout: 10 * time.Second}
@@ -343,17 +331,20 @@ func main() {
 	}
 
 	// 1. Resolve effective server URL (CLI flag -> Saved server.url / SCM ImagePath -> Default)
-	resolvedServerURL := *serverURL
-	if resolvedServerURL == "" || resolvedServerURL == "http://127.0.0.1:3800" || resolvedServerURL == "http://localhost:3800" {
-		if saved := loadServerURL(); saved != "" && saved != "http://127.0.0.1:3800" && saved != "http://localhost:3800" {
+	isDefaultLocal := func(u string) bool {
+		return u == "" || u == "http://127.0.0.1:3800" || u == "http://localhost:3800" || u == "https://127.0.0.1:3800" || u == "https://localhost:3800"
+	}
+	resolvedServerURL := strings.TrimRight(strings.TrimSpace(*serverURL), "/")
+	if isDefaultLocal(resolvedServerURL) {
+		if saved := loadServerURL(); !isDefaultLocal(saved) {
 			resolvedServerURL = saved
 		}
 	}
-	if resolvedServerURL != "" && resolvedServerURL != "http://127.0.0.1:3800" && resolvedServerURL != "http://localhost:3800" {
+	if !isDefaultLocal(resolvedServerURL) {
 		saveServerURL(resolvedServerURL)
 	}
 	if resolvedServerURL == "" {
-		resolvedServerURL = "http://127.0.0.1:3800"
+		resolvedServerURL = "https://127.0.0.1:3800"
 	}
 
 	_ = requireHTTPSFlag
@@ -546,6 +537,12 @@ func sendHeartbeat(serverURL, token, hostname string) (*ServerHeartbeatResponse,
 }
 
 func sendPreShutdown(serverURL, token, hostname, reason string) {
+	if token == "" {
+		token = loadAgentKey()
+	}
+	if token == "" {
+		return
+	}
 	report := &AgentReportPayload{
 		Token:          token,
 		Hostname:       hostname,
@@ -562,13 +559,16 @@ func sendPreShutdown(serverURL, token, hostname, reason string) {
 		return
 	}
 
-	url := fmt.Sprintf("%s/api/agent/report", serverURL)
-	req, _ := http.NewRequest("POST", url, bytes.NewBuffer(body))
+	reqURL := fmt.Sprintf("%s/api/agent/report", strings.TrimRight(serverURL, "/"))
+	req, _ := http.NewRequest("POST", reqURL, bytes.NewBuffer(body))
 	if req != nil {
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Agent-Token", token)
 		client := &http.Client{Transport: tlsOnlyTransport{}, CheckRedirect: sameAgentOrigin, Timeout: 3 * time.Second}
-		_, _ = client.Do(req)
+		resp, err := client.Do(req)
+		if err == nil && resp != nil {
+			resp.Body.Close()
+		}
 	}
 }
 
@@ -595,6 +595,11 @@ func handleServerInstruction(serverURL, token string, resp *ServerHeartbeatRespo
 }
 
 func performUpgrade(serverURL, token, targetVer, downloadURL, expectedSHA256, signatureHex, updatePubKey string) {
+	defer func() {
+		upgradeMu.Lock()
+		isUpgrading = false
+		upgradeMu.Unlock()
+	}()
 	log.Printf("[GNNwatchtower Agent] Uzaktan guncelleme talimati alindi! Hedef Surum: v%s", targetVer)
 	logToFile(fmt.Sprintf("[BILGI] Uzaktan guncelleme talimati alindi -> Hedef: v%s", targetVer))
 
