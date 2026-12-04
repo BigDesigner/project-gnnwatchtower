@@ -17,7 +17,7 @@ Ubuntu 22.04 / 24.04 LTS:
 curl -sSL https://raw.githubusercontent.com/BigDesigner/project-gnnwatchtower/main/install.sh | sudo bash
 ```
 
-Panel varsayılanı: `https://localhost:3800`; uzaktan erişim için mevcut erişim kapsamını koruyarak `BIND_ADDRESS` ayarlayın.
+Panel adresi kurulum sonunda gösterilir; normal kurulumda elle adres veya sertifika dosyası oluşturmanız gerekmez.
 
 Yeni kurulumda kullanıcı adı **admin**, parola **admin**. İlk girişte parola değişimi zorunludur. Mevcut hesapların parolaları güncellemede değiştirilmez.
 
@@ -87,6 +87,26 @@ Teşhis konsolu ve servis kaydını kaldırma:
 `-diag` etkileşimli konsol açar. `-service uninstall` servis kaydını kaldırır; dosyaları ve anahtarları silmez. Uzak ajan güncellemeleri **Ajan Özeti** bölümünden başlatılır.
 
 ## Docker Compose
+
+### En kolay kurulum
+
+Önce [Docker'ı kurup çalıştırın](https://docs.docker.com/get-docker/desktop/). Linux'ta mevcut Docker Engine ve Compose da kullanılabilir. Depoyu indirmek veya klasör değiştirmek gerekmez.
+
+**Linux / macOS / WSL terminali:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/BigDesigner/project-gnnwatchtower/main/docker-install.sh | bash
+```
+
+**Windows PowerShell:**
+
+```powershell
+& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/BigDesigner/project-gnnwatchtower/main/docker-install.ps1).Content))
+```
+
+Betik dosyaları kullanıcı klasöründeki `gnnwatchtower` dizinine indirir, imajı derler, uygulamayı başlatır ve panel/giriş bilgilerini gösterir. Varsayılan erişim yalnızca bu bilgisayardandır: **https://localhost:3800**. İlk giriş **admin / admin**; parola değişimi zorunludur. Aynı komut güncelleme için tekrar kullanılabilir; veriler ve mevcut parola korunur. Docker kapalı/eksikse betik açıklayıcı mesajla durur; yönetici yetkisi, Docker grup üyeliği veya çalıştırma politikası otomatik değiştirilmez.
+
+### Depoyu zaten indirdiyseniz
 
 Depo dizininde:
 

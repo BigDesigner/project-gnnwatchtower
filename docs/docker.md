@@ -1,5 +1,25 @@
 # Docker kurulumu
 
+### En kolay kurulum
+
+Önce [Docker'ı kurup çalıştırın](https://docs.docker.com/get-docker/desktop/). Linux'ta mevcut Docker Engine ve Compose da kullanılabilir. Depoyu indirmek veya klasör değiştirmek gerekmez.
+
+**Linux / macOS / WSL terminali:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/BigDesigner/project-gnnwatchtower/main/docker-install.sh | bash
+```
+
+**Windows PowerShell:**
+
+```powershell
+& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/BigDesigner/project-gnnwatchtower/main/docker-install.ps1).Content))
+```
+
+Betik dosyaları kullanıcı klasöründeki `gnnwatchtower` dizinine indirir, imajı derler, uygulamayı başlatır ve panel/giriş bilgilerini gösterir. Varsayılan erişim yalnızca bu bilgisayardandır: **https://localhost:3800**. İlk giriş **admin / admin**; parola değişimi zorunludur. Aynı komut güncelleme için tekrar kullanılabilir; veriler ve mevcut parola korunur. Docker kapalı/eksikse betik açıklayıcı mesajla durur; yönetici yetkisi, Docker grup üyeliği veya çalıştırma politikası otomatik değiştirilmez.
+
+## Elle Compose kurulumu
+
 Docker Engine ve Compose eklentisi bulunan bir Linux sunucuda, depo dizininde:
 
 ```bash
@@ -70,3 +90,9 @@ Yedek müşteri verisi, ajan anahtarları ve özel imza/TLS anahtarlarını içe
 Servis UID/GID `10001:10001` ile, root olmadan ve tüm Linux capability'leri düşürülmüş olarak çalışır. Host ağı, Docker soketi ve privileged mod kullanılmaz. Dosya sistemi salt okunurdur; yalnızca data/backups/logs birimleri ve sınırlı `/tmp` yazılabilirdir. Yeni volume'ler imajdaki sahiplikten oluşturulur; eski root sahipliğindeki birimlerin izinleri operatör tarafından düzeltilmelidir. Sorunu root konteynerle çalıştırarak çözmeyin.
 
 ICMP yalnızca konteynerin mevcut ping grup izniyle çalışır. Ağ cihazı/firewall ping'i filtreliyorsa izleme görünürlüğü sınırlıdır; yeni servis veya capability açılmaz. Varsayılan port paylaşımı loopback ile sınırlıdır.
+
+## Tek komut kurulum seçenekleri
+
+Kurulum klasörü `WATCHTOWER_INSTALL_DIR` ile, port `WATCHTOWER_PORT` ile seçilebilir. İlk kurulumda uzak erişim zaten yetkilendirilmişse `WATCHTOWER_BIND_ADDRESS` ve `WATCHTOWER_TLS_HOSTS` açıkça belirtilebilir; varsayılan loopback erişimi kendiliğinden genişletilmez. Örneğin Bash: `curl -fsSL https://raw.githubusercontent.com/BigDesigner/project-gnnwatchtower/main/docker-install.sh | WATCHTOWER_BIND_ADDRESS=192.0.2.10 WATCHTOWER_TLS_HOSTS=192.0.2.10 bash`. Mevcut `.env` her zaman korunur; seçenekler yalnızca yeni ortam dosyası oluşturulurken uygulanır.
+
+Betikler `gnnwatchtower` Compose proje adını kullanır. Başka bir Compose projesinin aynı veri birimini kullanması veya hedef klasörün ilgisiz dosyalar içermesi durumunda kurulum durur; mevcut kurulumun üzerine habersiz yazılmaz. İlk sürüm `linux/amd64` paketler; ARM/Raspberry Pi için uygun amd64 emülasyonu ayrıca gereklidir ve betik bunu ayrıcalıklı yardımcılarla kurmaz. Windows PowerShell betiği, yürütme politikasını değiştirmeden okunabilir betiği indirip çalıştırır.

@@ -62,3 +62,4 @@ Thumbs.db
 
 # Local Docker migration/backup bundles
 private-backup/
+.watchtower-docker-install
