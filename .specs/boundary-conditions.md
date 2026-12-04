@@ -53,3 +53,7 @@
   - If a metric cannot be measured or has not yet been collected (e.g. clean appliance start, offline agent), the UI must display a precise non-interpolated empty state (e.g. `—`, `Veri Yok`, or `Cihaz Bulunamadı`) rather than fabricated numbers.
   - Simulated placeholder arrays in frontend stores or components are strictly forbidden in production code.
 
+
+## Operator revision — Bootstrap credentials (2026-12-04)
+
+The operator explicitly selected `admin/admin` for fresh installations and accepted the first-login takeover risk. This is a narrow exception for bootstrap credentials only: mandatory password change remains enforced; existing accounts must not be reset or silently rotated. It does not waive TLS, network isolation, least privilege or any monitoring attack-surface constraints. Historical audit findings about predictable bootstrap credentials remain valid as accepted risk, not fixed vulnerabilities.

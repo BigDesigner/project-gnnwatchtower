@@ -28,4 +28,4 @@ Yeni ajan, kayıtlı eski HTTP adresiyle başlatılsa bile kimlik bilgilerini ve
 
 Eski HTTP kurulumlarından gelen, geçiş sırasında çevrimdışı kalan, indirmeyi tamamlayamayan veya önceden güvenilen imza anahtarı bulunmayan eski ajanlarda paneldeki kurulum komutu yeniden çalıştırılmalıdır. Kapalı bir bilgisayara uzaktan güncelleme uygulanmış gibi durum gösterilmez. NAS/ESXi ve ağ cihazlarının ICMP izlemesi bu geçişten bağımsızdır; bu cihazlara ajan veya yönetim servisi eklenmez.
 
-İlk kullanıcı `admin`; rastgele parola `sudo cat /opt/gnnwatchtower/data/initial_admin_password.txt` ile yerel olarak okunur. Önceden değiştirilmiş operatör parolaları korunur.
+Yeni kurulumda kullanıcı adı `admin`, parola `admin`; ilk girişte değiştirilmesi zorunludur. Güncelleme mevcut hesapların parolalarını sıfırlamaz. Önceki sürümün rastgele parolasıyla kurulmuş hesaplarda mevcut giriş bilgileri kullanılmalıdır.

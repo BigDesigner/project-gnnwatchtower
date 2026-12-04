@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -70,6 +71,24 @@ func ensureSelfSignedCert(certPath, keyPath string) error {
 		DNSNames:              []string{"localhost", "gnnwatchtower", "gnnwatchtower.local"},
 	}
 
+	// Published Docker host identities must be included before first certificate creation.
+	for _, value := range strings.Split(os.Getenv("TLS_HOSTS"), ",") {
+		host := strings.TrimSpace(value)
+		if host == "" {
+			continue
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			if ip.IsUnspecified() || ip.IsMulticast() {
+				return fmt.Errorf("invalid TLS_HOSTS address")
+			}
+			template.IPAddresses = append(template.IPAddresses, ip)
+		} else {
+			if len(host) > 253 || strings.ContainsAny(host, " /:@\\*\t\r\n") {
+				return fmt.Errorf("TLS_HOSTS requires bare IP addresses or DNS names")
+			}
+			template.DNSNames = append(template.DNSNames, host)
+		}
+	}
 	if hostname, err := os.Hostname(); err == nil && hostname != "" {
 		template.DNSNames = append(template.DNSNames, hostname)
 	}

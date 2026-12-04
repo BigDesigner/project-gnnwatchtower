@@ -19,7 +19,7 @@ curl -sSL https://raw.githubusercontent.com/BigDesigner/project-gnnwatchtower/ma
 
 Panel varsayılanı: `https://localhost:3800`; uzaktan erişim için mevcut erişim kapsamını koruyarak `BIND_ADDRESS` ayarlayın.
 
-Kullanıcı: `admin`. İlk parola yerel `data/initial_admin_password.txt` dosyasındadır; ilk girişte değiştirilir.
+Yeni kurulumda kullanıcı adı **admin**, parola **admin**. İlk girişte parola değişimi zorunludur. Mevcut hesapların parolaları güncellemede değiştirilmez.
 
 Kurulum betiği yönetici yetkisi ister; servis ayrı `gnnwatchtower` hesabıyla çalışır. Firewall kuralı eklenmez.
 
@@ -91,12 +91,11 @@ Teşhis konsolu ve servis kaydını kaldırma:
 Depo dizininde:
 
 ```bash
+cp docker.env.example .env
 docker compose up -d --build
-docker compose logs --tail=50 -f watchtower
-docker compose restart watchtower
 ```
 
-Docker imajı sunucu ile birlikte Linux ve Windows ajan ikililerini (`/opt/gnnwatchtower/bin/`) de derleyip paketler. Paketleme ve erişim notları [ayrıntılı belgede](docs/operations.md#docker-compose).
+Panel: `https://localhost:3800`. Uzak ajanlar için ilk başlatmadan önce `.env` içindeki host adresi ve sertifika kimliklerini ayarlayın. İmaj sunucu, gömülü arayüz ve Windows/Linux ajanlarını içerir; root veya ek capability gerektirmez. [Docker erişim, güncelleme ve yedekleme](docs/docker.md).
 
 ## İzleme kapsamı
 

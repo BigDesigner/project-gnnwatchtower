@@ -10,6 +10,12 @@
         <p class="text-txt-muted text-[11px]">Altyapı ve Ağ Yönetim Konsolu Girişi</p>
       </div>
 
+      <details class="rounded border border-[#283142] bg-[#0c0e12] p-3 text-[11px] text-txt-secondary leading-relaxed">
+        <summary class="cursor-pointer font-medium text-txt-primary">İlk kez mi giriş yapıyorsunuz?</summary>
+        <p class="mt-2">Yeni kurulumda kullanıcı adı <strong>admin</strong>, parola <strong>admin</strong>. İlk girişte kendi parolanızı belirlemeniz istenir.</p>
+        <p class="mt-2">Güncelleme mevcut hesapların parolasını sıfırlamaz. Daha önce belirlediğiniz parolayı kullanın; kurulumu başka biri yaptıysa giriş bilgilerini sistem yöneticinizden alın.</p>
+      </details>
+
       <!-- Login Form -->
       <form @submit.prevent="handleLogin" class="flex flex-col gap-3.5">
         <div class="flex flex-col gap-1">
@@ -72,7 +78,7 @@ const props = defineProps({
 
 const emit = defineEmits(['logged-in'])
 
-const username = ref('')
+const username = ref('admin')
 const password = ref('')
 const showPassword = ref(false)
 const isSubmitting = ref(false)

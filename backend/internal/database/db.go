@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	DB *sql.DB
+	DB                    *sql.DB
 	BootstrapPasswordPath = "./data/initial_admin_password.txt"
 	// WriteLock serializes SQLite write transactions to eliminate driver-level SQLITE_BUSY contention
 	WriteLock sync.Mutex
@@ -239,55 +239,21 @@ func migrateSchema(db *sql.DB) error {
 		log.Print("[Security] Initialized enrollment key")
 	}
 
-	// Never restore a known bootstrap password. Rotate unfinished legacy admin/admin only.
+	// Operator decision: known bootstrap credentials only for a new, empty user table.
+	// Never reset existing accounts or restore the default on restart.
 	var count int
 	if err := db.QueryRow("SELECT COUNT(*) FROM users").Scan(&count); err != nil {
 		return err
 	}
-	var oldHash string
-	var mustChange int
-	legacy := false
-	if count != 0 {
-		if err := db.QueryRow("SELECT password_hash,must_change_password FROM users WHERE username='admin'").Scan(&oldHash, &mustChange); err == nil {
-			legacy = mustChange == 1 && VerifyPassword("admin", oldHash)
-		}
-	}
-	if count == 0 || legacy {
-		secret := make([]byte, 24)
-		if _, err := rand.Read(secret); err != nil {
-			return err
-		}
-		password := hex.EncodeToString(secret)
-		passwordPath := BootstrapPasswordPath
-		file, err := os.OpenFile(passwordPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
-		if err != nil {
-			return fmt.Errorf("bootstrap credential: %w", err)
-		}
-		if err = file.Chmod(0600); err != nil {
-			file.Close()
-			return err
-		}
-		_, err = file.WriteString(password + "\n")
-		closeErr := file.Close()
+	if count == 0 {
+		hash, err := HashPassword("admin")
 		if err != nil {
 			return err
 		}
-		if closeErr != nil {
-			return closeErr
-		}
-		hash, err := HashPassword(password)
-		if err != nil {
+		if _, err = db.Exec("INSERT INTO users(username,password_hash,role,must_change_password) VALUES('admin',?,'admin',1)", hash); err != nil {
 			return err
 		}
-		if count == 0 {
-			_, err = db.Exec("INSERT INTO users(username,password_hash,role,must_change_password) VALUES('admin',?,'admin',1)", hash)
-		} else {
-			_, err = db.Exec("UPDATE users SET password_hash=? WHERE username='admin'", hash)
-		}
-		if err != nil {
-			return err
-		}
-		log.Printf("[Auth] One-time bootstrap credential saved locally: %s", passwordPath)
+		log.Print("[Auth] Initial admin account created; password change required")
 	}
 
 	return nil

@@ -69,6 +69,6 @@ for attempt in $(seq 1 15); do
     sleep 1
 done
 if [ "$READY" != 1 ]; then echo '[HATA] HTTPS hazir olmadi. journalctl -u gnnwatchtower -n 30';exit 1;fi
-printf '\nKuruldu: %s\nPanel: https://%s:%s\nKullanici: admin\nIlk parola: sudo cat /opt/gnnwatchtower/data/initial_admin_password.txt\n' "$APP_VERSION" "$BIND_ADDRESS" "$PORT"
+printf '\nKuruldu: %s\nPanel: https://%s:%s\nKullanici: admin\nIlk parola: admin (ilk giriste degistirilir)\n' "$APP_VERSION" "$BIND_ADDRESS" "$PORT"
 echo 'Ajan kurulumu: Ajan Ozeti > Ajan Dagitimi > Komutu Kopyala.'
 if command -v openssl >/dev/null 2>&1; then openssl x509 -in "$CERT" -noout -fingerprint -sha256;fi

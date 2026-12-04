@@ -46,15 +46,7 @@ Varsayılan panel adresi `http://SUNUCU_IP:3800` olur. İlk kullanıcı `admin`,
 
 ### Docker Compose
 
-```bash
-git clone https://github.com/BigDesigner/project-gnnwatchtower.git
-cd project-gnnwatchtower
-docker compose up -d --build
-```
-
-Compose dosyası 3800 portunu yayımlar; verileri `gnnwatchtower_data`, yedekleri `gnnwatchtower_backups` birimlerinde tutar. Mevcut tanım `NET_RAW` ve `NET_ADMIN` yeteneklerini ekler; bu yetkilerin gerekliliği ve portun izin verilen kaynakları dağıtım öncesinde ayrıca değerlendirilmelidir.
-
-Docker imajı sunucuyu derler; ajan ikililerini derleyip imaja yerleştirmez. Panelden ajan indirmek için aşağıdaki derleme bölümünde üretilen ikililerin sunucunun `/opt/gnnwatchtower/bin/` dizininde bulunması gerekir. Konteyner kullanıyorsanız dosyaları mevcut dağıtımınıza salt okunur bağlama veya imaj paketleme yoluyla dahil edin; yalnızca indirme için yeni bir servis açmayın.
+Güncel paketleme, erişim, kalıcılık ve yedekleme komutları için [Docker belgesini](docker.md) kullanın. Konteyner root veya NET_ADMIN ile çalışmaz; ajan ikilileri imaja dahildir.
 
 ### Yapılandırma ve dosyalar
 

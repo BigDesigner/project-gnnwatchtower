@@ -1,49 +1,52 @@
-# ==============================================================================
-# GNNwatchtower - Single Binary Docker Compose Topology
-# Port: 3800 | Architecture: Pure Go SQLite WAL (Single Container Appliance)
-# License: GNU Affero General Public License v3 (AGPL-3.0)
-# ==============================================================================
-
-version: '3.8'
-
 services:
   watchtower:
+    platform: linux/amd64
+    image: gnnwatchtower:local
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: gnnwatchtower
     restart: unless-stopped
+    init: true
+    user: "10001:10001"
+    read_only: true
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
     sysctls:
       net.ipv4.ping_group_range: "10001 10001"
+    pids_limit: 256
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,mode=1777
     environment:
-      SERVER_PORT: 3800
+      SERVER_PORT: "3800"
+      DB_PATH: /opt/gnnwatchtower/data/gnnwatchtower.db
       GIN_MODE: release
       BIND_ADDRESS: 0.0.0.0
       TLS_ENABLED: "true"
-      DEFAULT_CHECK_INTERVAL: ${DEFAULT_CHECK_INTERVAL:-15}
+      TLS_HOSTS: ${WATCHTOWER_TLS_HOSTS:-localhost}
     volumes:
       - watchtower_data:/opt/gnnwatchtower/data
       - watchtower_backups:/opt/gnnwatchtower/backups
+      - watchtower_logs:/opt/gnnwatchtower/logs
     ports:
-      - "127.0.0.1:3800:3800"
+      - "${WATCHTOWER_BIND_ADDRESS:-127.0.0.1}:${WATCHTOWER_PORT:-3800}:3800"
     healthcheck:
-      test: ["CMD-SHELL", "test -s /opt/gnnwatchtower/data/cert.pem && curl --cacert /opt/gnnwatchtower/data/cert.pem -f https://localhost:3800/api/health || exit 1"]
-      interval: 15s
+      test: ["CMD-SHELL", "curl --noproxy '*' --cacert /opt/gnnwatchtower/data/cert.pem --connect-timeout 2 --max-time 4 -fsS https://localhost:3800/api/health >/dev/null"]
+      interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 5s
-    networks:
-      - watchtower-net
+      start_period: 30s
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   watchtower_data:
     name: gnnwatchtower_data
   watchtower_backups:
     name: gnnwatchtower_backups
-
-networks:
-  watchtower-net:
-    driver: bridge
+  watchtower_logs:
+    name: gnnwatchtower_logs
