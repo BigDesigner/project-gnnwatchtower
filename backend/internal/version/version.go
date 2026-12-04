@@ -47,7 +47,7 @@ func Get() string {
 		}
 	}
 
-	return "0.4.16"
+	return "0.4.17"
 }
 
 // Normalize strips surrounding whitespace and a leading "v"/"V" prefix.

@@ -20,7 +20,7 @@ COPY backend/ ./
 COPY VERSION /app/VERSION
 COPY --from=frontend-builder /app/backend/cmd/server/dist ./cmd/server/dist
 RUN cd cmd/agent && x86_64-w64-mingw32-windres versioninfo.rc -O coff -o rsrc_windows_amd64.syso
-RUN APP_VERSION=$(tr -d '\r\n' < /app/VERSION) && \
+RUN --mount=type=cache,target=/root/.cache/go-build APP_VERSION=$(tr -d '\r\n' < /app/VERSION) && \
     GOMAXPROCS=2 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -buildvcs=false -trimpath -ldflags="-s -w -X gnnwatchtower/internal/version.Version=$APP_VERSION" -o /out/gnnwatchtower ./cmd/server && \
     GOMAXPROCS=2 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -buildvcs=false -trimpath -ldflags="-s -w -X gnnwatchtower/internal/version.Version=$APP_VERSION -X main.Version=$APP_VERSION" -o /out/bin/gnnwatchtower-agent ./cmd/agent && \
     GOMAXPROCS=2 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -p 2 -buildvcs=false -trimpath -ldflags="-s -w -X gnnwatchtower/internal/version.Version=$APP_VERSION -X main.Version=$APP_VERSION" -o /out/bin/gnnwatchtower-agent.exe ./cmd/agent

@@ -3,7 +3,7 @@ import vue from '@vitejs/plugin-vue'
 import path from 'path'
 import fs from 'fs'
 
-let appVersion = '0.4.16'
+let appVersion = '0.4.17'
 for (const p of [path.resolve(__dirname, '../VERSION'), path.resolve(__dirname, '../VERSIYON')]) {
   try {
     if (fs.existsSync(p)) {

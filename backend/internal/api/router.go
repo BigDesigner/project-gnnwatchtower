@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"gnnwatchtower/internal/database"
 	"gnnwatchtower/internal/version"
 )
 
@@ -135,11 +136,20 @@ func SetupRouter(webFS fs.FS) *gin.Engine {
 	{
 		// Public Health, Auth & Agent Endpoints
 		api.GET("/health", func(c *gin.Context) {
+			c.Header("Cache-Control", "no-store")
+			var setupRequired *bool
+			if database.DB != nil {
+				var pending bool
+				if err := database.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM users WHERE username='admin' AND must_change_password=1)").Scan(&pending); err == nil {
+					setupRequired = &pending
+				}
+			}
 			c.JSON(http.StatusOK, gin.H{
-				"status":  "healthy",
-				"service": "gnnwatchtower",
-				"version": version.Get(),
-				"port":    3800,
+				"setup_required": setupRequired,
+				"status":         "healthy",
+				"service":        "gnnwatchtower",
+				"version":        version.Get(),
+				"port":           3800,
 			})
 		})
 		api.POST("/auth/login", MaxBodySizeMiddleware(64*1024), Login)

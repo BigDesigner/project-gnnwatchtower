@@ -33,6 +33,10 @@ client.interceptors.response.use(
 )
 
 export default {
+  async getHealth() {
+    const res = await client.get('/health')
+    return res.data
+  },
   // Auth
   async login(username, password) {
     const res = await client.post('/auth/login', { username, password })

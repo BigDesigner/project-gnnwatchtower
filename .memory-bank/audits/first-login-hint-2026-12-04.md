@@ -1,0 +1,7 @@
+# First-login hint visibility
+
+Baseline: the login page always displayed public bootstrap instructions. Change: the existing public health response exposes only a nullable setup_required boolean based on the admin account's mandatory-password-change flag. No new route, credential, username lookup parameter, listener, privilege or monitoring probe is introduced. The response is not cached. The browser displays the hint only after an affirmative response and clears pending state when the dialog closes/unmounts. Completed setup is stored in the existing database field; no per-browser localStorage flag is used. This reveals only initial setup availability, which was already advertised by unconditional default-login instructions. Password values and hashes are never returned.
+
+## Release and verification
+
+Release metadata was updated to 0.4.17 in VERSION, frontend manifest/lock/fallbacks, Go fallback/default update version, README badge and Windows manifest/resource source. Docker image and local frontend compilation succeeded. In an isolated network-disabled container, setup_required was true before first-password change, false immediately afterward and still false after restarting with the same test volume. Existing authentication/password-change checks passed. The temporary container and its test volume were removed. The main local Docker deployment was recreated with its existing volumes unchanged; server and Linux agent reported version 0.4.17. No backup or factory reset was performed for this update.
