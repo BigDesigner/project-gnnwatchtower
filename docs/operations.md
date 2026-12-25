@@ -1,5 +1,3 @@
-> 0.4.13: Eski HTTP/root/NET_ADMIN dağıtım açıklamaları geçerli değildir. Güncel tek komut akışı için [kurulum belgesini](security-upgrade-0.4.13.md) kullanın.
-
 # Ayrıntılı kullanım ve işletim notları
 
 Günlük kurulum, güncelleme ve servis komutları için [README](../README.md) dosyasına bakın.
@@ -13,12 +11,31 @@ GNNwatchtower; Windows/Linux sunucularını, web sitelerini ve IP cihazlarının
 |---|---|---|
 | Genel Bakış | Tüm kategoriler | Kayıt sayıları, güncel erişilebilirlik, açık olaylar ve ajan verisinin güncelliği |
 | Ajan Özeti | Windows ve Linux sunucuları | Erişilebilirlik; ajan varsa CPU, bellek, disk doluluğu ve mevcut diğer ölçümler |
-| Web İzleme | HTTP(S) adresleri | HTTP sonucu, yanıt süresi ve erişilebilirlik |
+| Web İzleme | HTTP(S) adresleri | HTTP sonucu, yanıt süresi, erişilebilirlik ve SSL sertifikasının bitiş tarihi |
 | IP Cihazları | NAS, ESXi, ağ anahtarı, yönlendirici ve diğer IP hedefleri | Yalnızca ICMP ping, ölçülebilen yanıt süresi ve son kontrol zamanı |
 | Olay Günlüğü | Kesinti ve geri dönüş kayıtları | Başlangıç, bitiş, süre ve operatör sınıflandırması |
-| Yedekleme Merkezi | Yapılandırma ve envanter | JSON dışa aktarma ve geri yükleme |
+| Yedekleme Merkezi | Yapılandırma ve envanter | JSON dışa aktarma ve geri yükleme (en fazla 50 MB) |
+| Kullanıcılar | Panel hesapları | Yönetici ve izleyici rolleri |
+| İşlem Kayıtları | Operatör işlemleri ve sistem uyarıları | Kim, ne zaman, neyi değiştirdi; 365 gün saklanır |
 
 Cihazlar elle eklenir. Ağ keşfi ve alt ağ taraması kaldırılmıştır. Ajan dağıtımı ve ajan güncelleme işlemleri **Ajan Özeti** bölümündedir.
+
+### Uyarılar
+
+| Uyarı | Koşul |
+|---|---|
+| Kesinti | Art arda 3 zamanlanmış kontrolde yanıt yok. Güncel ajan raporu varsa sunucu erişilebilir sayılır |
+| Ajan sessiz | Sunucu ping'e yanıt veriyor, ajan 5 dakikadan uzun süredir rapor göndermiyor |
+| Servis kesintisi | Sunucu erişilebilir, izlenen port veya HTTP servisi art arda 3 kontrolde yanıtsız |
+| CPU / bellek / disk | Kullanım en az 5 dakika eşiğin üzerinde (varsayılan 95 / 95 / 90); eşiğin 5 puan altında düzelir |
+| Web sitesi sertifikası | Bitişe 14 gün ve 3 gün kala |
+| Yedekleme, panel sertifikası | Gece yedeği alınamadığında; sertifika yenilendiğinde veya yenilenemediğinde |
+
+Eşikler **Sistem Ayarları > Uyarı Eşikleri** ekranından değişir; 0 değeri uyarıyı kapatır. Web sitelerinde 404, 410 ve 5xx yanıtları kesinti sayılır; 401, 403 ve 429 sitenin çalıştığını gösterir.
+
+### Roller
+
+**Yönetici** her işlemi yapar. **İzleyici** durumu, ölçümleri ve olayları görür; ayarları, anahtarları, kurulum betiklerini ve yedekleri göremez, değişiklik yapamaz. Yeni hesap ilk girişte geçici parolasını değiştirir. `admin` hesabı silinemez, çünkü konsoldan parola kurtarma (`-reset-admin`) bu hesabı kullanır.
 
 ### Güvenlik sınırı
 
@@ -38,11 +55,11 @@ cd project-gnnwatchtower
 sudo bash install.sh
 ```
 
-Betik sunucuyu `/opt/gnnwatchtower` altına yerleştirir, `gnnwatchtower.service` servisini oluşturur ve başlatır. Yerel kaynak kod ve Go mevcutsa buradan derler; diğer kurulum yolunda deponun `main` dalını indirir. Gerekli derleme paketlerini kurabilir. Derlenmiş sunucu ikilisi kullanılan kurulum yolunda ajan ikililerinin ayrıca hazırlanması gerekebilir.
+Betik sunucuyu `/opt/gnnwatchtower` altına yerleştirir, `gnnwatchtower.service` servisini oluşturur ve başlatır. Sunucu ve ajan ikililerini kaynaktan derler; gerekli derleme paketlerini kurabilir.
 
-**Mevcut betik root yetkisi kullanır ve UFW varsa 3800/TCP için izin ekler.** Bu davranış, her müşteri ortamı için uygun bir dağıtım politikası sayılmaz. Kurulum öncesinde servis hesabını ve erişim kapsamını değerlendirin; yönetim panelini internete doğrudan açmayın.
+Betik kurulum için root yetkisi ister; servis ayrı `gnnwatchtower` hesabıyla çalışır. Firewall kuralı eklenmez. Yönetim panelini internete doğrudan açmayın.
 
-Varsayılan panel adresi `http://SUNUCU_IP:3800` olur. İlk kullanıcı `admin`, varsayılan ilk parola `admin` olarak oluşturulur; ilk girişte değiştirilmesi gerekir. `INITIAL_ADMIN_PASSWORD` ortam değişkeni ilk kurulum parolasını belirleyebilir. Mevcut TLS yapılandırmanız varsa onun adresini kullanın.
+Panel adresi `https://SUNUCU_IP:3800` biçimindedir ve kurulum sonunda gösterilir. İlk kullanıcı `admin`, ilk parola `admin` olarak oluşturulur; ilk girişte değiştirilmesi zorunludur.
 
 ### Docker Compose
 
@@ -59,10 +76,13 @@ Güncel paketleme, erişim, kalıcılık ve yedekleme komutları için [Docker b
 | `/opt/gnnwatchtower/bin/` | İndirilebilir Linux ve Windows ajan ikilileri |
 | `SERVER_PORT` | Sunucu portu; varsayılan 3800 |
 | `DB_PATH` | Veritabanının dosya yolu |
-| `INITIAL_ADMIN_PASSWORD` | İlk kurulum parolası; parola değişimi tamamlanana kadar başlangıç hesabında kullanılır |
-| `TLS_ENABLED`, `TLS_CERT_FILE`, `TLS_KEY_FILE` | Sunucunun mevcut TLS desteği |
+| `BIND_ADDRESS` | Dinlenen adres; varsayılan 127.0.0.1 |
+| `TLS_CERT_FILE`, `TLS_KEY_FILE` | Kurumunuzun sertifikası; boşsa sunucu kendi sertifikasını üretir |
+| `TLS_HOSTS` | Üretilen sertifikaya eklenecek ek IP adresleri ve alan adları |
 
 Sunucu tek başına başlatıldığında `.env` dosyasını kendiliğinden okumaz. systemd birimi bunu `EnvironmentFile` ile yükler; diğer çalıştırma biçimlerinde değişkenleri süreç ortamına aktarın. TLS örneklerinde kullanılan sertifikanın istemciler tarafından doğrulanabilmesi gerekir; sertifika doğrulamasını kapatmayın.
+
+Sunucunun kendi ürettiği sertifika, bitişine 30 gün kala aynı anahtar ve adreslerle otomatik yenilenir. Ajanlar yeni sertifikayı imzalı güven yenilemesiyle kendiliğinden kabul eder; tarayıcı bir kez daha onay isteyebilir. Sizin sağladığınız sertifika değiştirilmez, bitişine 14 gün kala uyarı gönderilir.
 
 ## Sunucu servisi
 
@@ -87,7 +107,7 @@ docker compose restart watchtower
 
 ## Windows ve Linux ajanları
 
-Ajanı yalnızca mevcut ajan politikasının izin verdiği Windows/Linux sunucularında kullanın. Örnekler NAS ve ESXi cihazları için değildir. Ajan merkeze HTTP(S) istekleri gönderir; uç noktada gelen bağlantı kabul eden yeni bir izleme portu açmaz. Bu özellik tek başına kurulumun risksiz olduğu anlamına gelmez.
+Ajanı yalnızca mevcut ajan politikasının izin verdiği Windows/Linux sunucularında kullanın. Örnekler NAS ve ESXi cihazları için değildir. Ajan merkeze HTTPS istekleri gönderir; uç noktada gelen bağlantı kabul eden yeni bir izleme portu açmaz. Bu özellik tek başına kurulumun risksiz olduğu anlamına gelmez.
 
 **Ajan Özeti > Ajan Dağıtımı** üzerinden ilgili ikiliyi indirin ve kayıt anahtarını alın. `/api/agent/install/linux` ve `/api/agent/install/windows` betik uçları yönetici oturumu gerektirir; kimlik doğrulamasız `curl | bash` veya PowerShell çağrılarıyla kullanılamaz.
 
@@ -156,15 +176,15 @@ Kaldırma komutu servis kaydını kaldırır; program dizinini ve yerel anahtarl
 
 | Parametre | Kullanım |
 |---|---|
-| `-server` | Merkez HTTP(S) adresi |
+| `-server` | Merkez HTTPS adresi |
 | `-enroll-key` | İlk kayıt anahtarı; yerelde `enroll.key` dosyasına kaydedilir |
 | `-token` | Mevcut cihaz kimliği; ilk kurulumda normalde otomatik alınır |
 | `-signer-key` | Güncelleme imzası için Ed25519 doğrulama açık anahtarı |
 | `-interval` | Ön planda çalıştırmada rapor aralığı; varsayılan 15 saniye |
-| `-require-https` | Bu çalıştırmada HTTP merkez adresini reddeder |
+| `-require-https` | Eski kurulum komutlarıyla uyumluluk için kabul edilir; etkisi yoktur. Raporlar her zaman HTTPS ile gönderilir |
 | `-version` | Sürümü gösterip çıkar |
 
-Servis kurucusu çalışma argümanlarına `-server` ve verilmişse `-token` yazar. Kurulum komutuna `-interval` veya `-require-https` eklemek bu seçenekleri kalıcı servis ayarına dönüştürmez. Servisin kullandığı adresi ve ortamı ayrıca kontrol edin.
+Servis kurucusu çalışma argümanlarına `-server` ve verilmişse `-token` yazar. Kurulum komutuna `-interval` eklemek onu kalıcı servis ayarına dönüştürmez. Servisin kullandığı adresi ve ortamı ayrıca kontrol edin.
 
 ### Ajan güncelleme
 
@@ -177,20 +197,19 @@ Sunucunun `bin/` dizininde hedef platforma ait ikili bulunmalıdır. Sunucuyu g�
 `update.sh` deponun `main` dalını indirip sunucu ve ajan ikililerini derler. Mevcut `.env` ve veritabanını kullanmaya devam eder:
 
 ```bash
-sudo systemctl stop gnnwatchtower.service
 sudo bash update.sh
 sudo systemctl status gnnwatchtower.service --no-pager
 ```
 
-Komutları incelenmiş deponun kök dizininden çalıştırın. Güncellemeden önce süreç durdurulmuşken veritabanı, varsa WAL/SHM dosyaları, yapılandırma, imza anahtarları ve eski ikilinin tutarlı bir kopyasını saklayın. Betiğin otomatik dosya kopyasını tek başına tam geri dönüş yedeği saymayın.
+Komutları incelenmiş deponun kök dizininden çalıştırın. Betik servisi kendisi durdurup başlatır. Tam geri dönüş kopyası istiyorsanız güncellemeden önce, servis durdurulmuşken veritabanı, varsa WAL/SHM dosyaları, yapılandırma, imza anahtarları ve eski ikilinin tutarlı bir kopyasını saklayın. Betiğin otomatik dosya kopyasını tek başına tam geri dönüş yedeği saymayın.
 
-Panelin JSON yedeği ayarları, cihazları, servis yapılandırmalarını ve son 1000 olayı içerir; ajan metrik geçmişini içermez. Zamanlanmış yedekleme sunucu saatine göre 03:00 civarında çalışır ve 30 günlük saklama uygular. Yedekler gizli anahtarlar içerebilir.
+Panelin JSON yedeği ayarları, cihazları, servis yapılandırmalarını ve son 1000 olayı içerir; ajan metrik geçmişini içermez. Zamanlanmış yedekleme sunucu saatine göre 03:00 civarında çalışır ve 30 günlük saklama uygular. Yedekler gizli anahtarlar içerebilir; panel kullanıcılarını ve işlem kayıtlarını içermez.
 
 İzleme kategorilerini ekleyen veritabanı geçişinden sonra eski sunucu ikilisini aynı veritabanıyla çalıştırmayın. Eski sürüm kategori sınırlarını uygulamayabilir. Geri dönüşte eşleşen eski ikili ve güncelleme öncesi veri/yapılandırma kopyası birlikte kullanılmalıdır.
 
 ## Kaynaktan derleme
 
-Go 1.22 veya üzeri ile Node.js/npm gerekir. Komutlar depo kökünden ve hedef sunucu mimarisine uygun bir derleme ortamında çalıştırılır. Linux/Windows ajan örnekleri amd64 içindir:
+Go 1.26.11 veya üzeri ile Node.js/npm gerekir. Komutlar depo kökünden ve hedef sunucu mimarisine uygun bir derleme ortamında çalıştırılır. Linux/Windows ajan örnekleri amd64 içindir:
 
 ```bash
 (cd frontend && npm ci && npm run build)

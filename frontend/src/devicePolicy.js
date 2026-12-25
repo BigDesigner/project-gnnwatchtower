@@ -4,7 +4,9 @@ export const sections = [
  { id: 'websites', mode: 'website', label: 'Web İzleme', icon: 'language' },
  { id: 'ip-devices', mode: 'icmp', label: 'IP Cihazları', icon: 'router' },
  { id: 'incidents', label: 'Olay Günlüğü', icon: 'history' },
- { id: 'backups', label: 'Yedekleme Merkezi', icon: 'backup' }
+ { id: 'backups', label: 'Yedekleme Merkezi', icon: 'backup', admin: true },
+ { id: 'users', label: 'Kullanıcılar', icon: 'group', admin: true },
+ { id: 'activity', label: 'İşlem Kayıtları', icon: 'receipt_long', admin: true }
 ]
 export const stateLabels = { online: 'Erişilebilir', offline: 'Ulaşılamıyor', unknown: 'Sonuç Doğrulanmadı', stale: 'Güncel Kontrol Yok', maintenance: 'Bakımda', paused: 'İzleme Duraklatıldı' }
 export const typeLabels = { windows: 'Windows', linux: 'Linux', ubuntu: 'Ubuntu', debian: 'Debian', centos: 'CentOS', rhel: 'Red Hat', rocky: 'Rocky Linux', almalinux: 'AlmaLinux', nas: 'NAS', synology: 'Synology NAS', qnap: 'QNAP NAS', esxi: 'VMware ESXi', esx: 'VMware ESX', switch: 'Ağ Anahtarı', router: 'Yönlendirici', other: 'Diğer', website: 'Web Sitesi' }
@@ -20,6 +22,19 @@ export function observation(d, now = Date.now()) {
 export const dateTime = value => value ? new Date(value).toLocaleString('tr-TR') : '—'
 export function latency(d) { return observation(d) === 'online' && typeof d.last_probe_latency_ms === 'number' ? d.last_probe_latency_ms.toLocaleString('tr-TR', { maximumFractionDigits: 2 }) + ' ms' : '—' }
 export const telemetryCurrent = (d, now = Date.now()) => !!d.telemetry_fresh && !!d.latest_metric_at && now - Date.parse(d.latest_metric_at) >= -30000 && now - Date.parse(d.latest_metric_at) <= 90000 && observation(d, now) === 'online'
+// Lines break where samples are missing, so a gap is never drawn as a measured trend.
+export function metricSegments(points, key, maxGapMs) {
+ const segments = []
+ let last = null
+ for (const p of points) {
+  if (typeof p[key] !== 'number') { last = null; continue }
+  if (last === null || p.t - last > maxGapMs) segments.push([])
+  segments[segments.length - 1].push(p)
+  last = p.t
+ }
+ return segments
+}
+export const daysUntil = (value, now = Date.now()) => value ? Math.floor((Date.parse(value) - now) / 864e5) : null
 export const nasType = type => ['nas','synology','qnap','storage','truenas','freenas','netapp'].includes(type)
 export const metric = (d, key) => telemetryCurrent(d) && typeof d[key] === 'number' ? d[key].toLocaleString('tr-TR', { maximumFractionDigits: 1 }) + ' %' : '—'
 export const apiError = (err, fallback = 'İşlem tamamlanamadı. Bağlantıyı kontrol edip yeniden deneyin.') => err.response?.data?.error || fallback

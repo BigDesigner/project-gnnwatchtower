@@ -14,6 +14,8 @@ var (
 	procGlobalMemoryStatusEx = modkernel32.NewProc("GlobalMemoryStatusEx")
 	procGetSystemTimes       = modkernel32.NewProc("GetSystemTimes")
 	procGetDiskFreeSpaceExW  = modkernel32.NewProc("GetDiskFreeSpaceExW")
+	procGetLogicalDrives     = modkernel32.NewProc("GetLogicalDrives")
+	procGetDriveTypeW        = modkernel32.NewProc("GetDriveTypeW")
 
 	modiphlpapi      = syscall.NewLazyDLL("iphlpapi.dll")
 	procGetIfTable   = modiphlpapi.NewProc("GetIfTable")
@@ -104,13 +106,14 @@ func filetimeToUint64(ft filetime) uint64 {
 	return (uint64(ft.dwHighDateTime) << 32) | uint64(ft.dwLowDateTime)
 }
 
-func getSystemMetrics() (cpuPct float64, ramPct float64, diskPct float64, netRx float64, netTx float64, temp float64) {
+func getSystemMetrics() systemMetrics {
+	var m systemMetrics
 	// 1. Real Windows RAM via GlobalMemoryStatusEx
 	var mem memoryStatusEx
 	mem.cbSize = uint32(unsafe.Sizeof(mem))
 	ret, _, _ := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&mem)))
 	if ret != 0 {
-		ramPct = float64(mem.dwMemoryLoad)
+		m.RAMUsagePct = measuredPct(float64(mem.dwMemoryLoad))
 	}
 
 	// 2. Real Windows CPU via GetSystemTimes
@@ -146,14 +149,7 @@ func getSystemMetrics() (cpuPct float64, ramPct float64, diskPct float64, netRx 
 			diffTotal := diffKernel + diffUser
 
 			if diffTotal > 0 {
-				pct := float64(diffTotal-diffIdle) / float64(diffTotal) * 100.0
-				if pct < 0 {
-					pct = 0
-				}
-				if pct > 100 {
-					pct = 100
-				}
-				cpuPct = pct
+				m.CPUUsagePct = measuredPct((1 - float64(diffIdle)/float64(diffTotal)) * 100)
 			}
 		}
 		prevIdleTime = idle
@@ -161,43 +157,65 @@ func getSystemMetrics() (cpuPct float64, ramPct float64, diskPct float64, netRx 
 		prevUserTime = user
 	}
 
-	// 3. Real Windows Disk via GetDiskFreeSpaceExW
-	var freeBytesAvailable, totalNumberOfBytes, totalNumberOfFreeBytes uint64
-	dir, err := syscall.UTF16PtrFromString("C:\\")
-	if err == nil {
-		ret, _, _ = procGetDiskFreeSpaceExW.Call(
-			uintptr(unsafe.Pointer(dir)),
-			uintptr(unsafe.Pointer(&freeBytesAvailable)),
-			uintptr(unsafe.Pointer(&totalNumberOfBytes)),
-			uintptr(unsafe.Pointer(&totalNumberOfFreeBytes)),
-		)
-		if ret != 0 && totalNumberOfBytes > 0 {
-			diskPct = float64(totalNumberOfBytes-freeBytesAvailable) / float64(totalNumberOfBytes) * 100.0
+	// 3. Fixed drives; C: (or the first fixed drive) is the headline value.
+	m.Disks = getWindowsDisks()
+	for i := range m.Disks {
+		if i == 0 || m.Disks[i].Mount == "C:\\" {
+			m.DiskUsagePct = &m.Disks[i].UsedPct
 		}
 	}
 
 	// 4. Real Windows Network I/O via GetIfTable
-	netRx, netTx = getWindowsNetwork()
+	m.NetRxKBps, m.NetTxKBps = getWindowsNetwork()
 
-	return cpuPct, ramPct, diskPct, netRx, netTx, 0
+	// Temperature has no unprivileged Windows source and stays unmeasured.
+	return m
 }
 
-func getWindowsNetwork() (rxKBps float64, txKBps float64) {
+// getWindowsDisks measures every fixed drive letter; removable and network drives are skipped.
+func getWindowsDisks() []diskUsage {
+	mask, _, _ := procGetLogicalDrives.Call()
+	var disks []diskUsage
+	for i := 0; i < 26; i++ {
+		if mask&(1<<i) == 0 {
+			continue
+		}
+		mount := string(rune('A'+i)) + ":\\"
+		root, err := syscall.UTF16PtrFromString(mount)
+		if err != nil {
+			continue
+		}
+		const driveFixed = 3
+		if kind, _, _ := procGetDriveTypeW.Call(uintptr(unsafe.Pointer(root))); kind != driveFixed {
+			continue
+		}
+		var available, total, free uint64
+		ret, _, _ := procGetDiskFreeSpaceExW.Call(
+			uintptr(unsafe.Pointer(root)),
+			uintptr(unsafe.Pointer(&available)),
+			uintptr(unsafe.Pointer(&total)),
+			uintptr(unsafe.Pointer(&free)),
+		)
+		if ret != 0 && total > 0 && free <= total {
+			disks = append(disks, diskUsage{Mount: mount, UsedPct: *measuredPct(float64(total-free) / float64(total) * 100), TotalBytes: total})
+		}
+	}
+	return disks
+}
+
+func getWindowsNetwork() (rxKBps, txKBps *float64) {
 	totalRx, totalTx, ok := readWindowsNetOctets64()
 	if !ok {
 		totalRx, totalTx, ok = readWindowsNetOctets32()
 		if !ok {
-			return 0, 0
+			return nil, nil
 		}
 	}
 
 	now := time.Now()
-	if !prevWinNetTime.IsZero() && totalRx >= prevWinNetRx && totalTx >= prevWinNetTx {
-		durationSec := now.Sub(prevWinNetTime).Seconds()
-		if durationSec > 0 {
-			rxKBps = float64(totalRx-prevWinNetRx) / durationSec / 1024.0
-			txKBps = float64(totalTx-prevWinNetTx) / durationSec / 1024.0
-		}
+	if !prevWinNetTime.IsZero() {
+		seconds := now.Sub(prevWinNetTime).Seconds()
+		rxKBps, txKBps = counterRate(totalRx, prevWinNetRx, seconds), counterRate(totalTx, prevWinNetTx, seconds)
 	}
 
 	prevWinNetRx = totalRx

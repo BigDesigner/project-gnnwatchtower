@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, computed, watch, onMounted, onUnmounted } from "vue";
+import { ref, reactive, computed, provide, watch, onMounted, onUnmounted } from "vue";
 import api from "./services/api";
 import { APP_VERSION } from "./version";
 import { sections, stateLabels, typeLabels, categoryView, categoryLabel, observation, dateTime, apiError, telemetryCurrent, nasType, normalizeVersion, isAgentUpToDate } from "./devicePolicy";
@@ -13,8 +13,16 @@ import AddDeviceModal from "./components/AddDeviceModal.vue";
 import AgentModal from "./components/AgentModal.vue";
 import ClassifyModal from "./components/ClassifyModal.vue";
 import SettingsModal from "./components/SettingsModal.vue";
+import UserManagement from "./components/UserManagement.vue";
+import ActivityLog from "./components/ActivityLog.vue";
 import LoginModal from "./components/LoginModal.vue";
 import ChangePasswordModal from "./components/ChangePasswordModal.vue";
+
+const username = ref("");
+const role = ref("");
+// The server enforces the role; hiding controls only avoids offering actions it would refuse.
+const isAdmin = computed(() => role.value === "admin");
+provide("isAdmin", isAdmin);
 
 const currentView = ref("overview");
 const devices = ref([]);
@@ -180,7 +188,7 @@ function navigate(view) {
   if (view === "nas") {
     currentView.value = "ip-devices";
     filters["ip-devices"].type = "__nas";
-  } else if (sections.some((s) => s.id === view)) {
+  } else if (sections.some((s) => s.id === view && (!s.admin || isAdmin.value))) {
     currentView.value = view;
   }
 }
@@ -313,6 +321,9 @@ async function saved(mode) {
 }
 
 function authFailed() {
+  username.value = "";
+  role.value = "";
+  currentView.value = "overview";
   authEpoch++;
   metricsEpoch++;
   loginOpen.value = true;
@@ -339,6 +350,8 @@ function forcePassword() {
 }
 
 function loggedIn(data) {
+  username.value = data?.username || "";
+  role.value = data?.role || "";
   loginOpen.value = false;
   if (data?.must_change_password) forcePassword();
   else {
@@ -388,8 +401,8 @@ async function downloadBackup() {
 async function restoreBackup(e) {
   const file = e.target.files?.[0];
   if (!file) return;
-  if (file.size > 2 * 1024 * 1024) {
-    actionError.value = "Yedek dosyası 2 MB sınırını aşıyor.";
+  if (file.size > 50 * 1024 * 1024) {
+    actionError.value = "Yedek dosyası 50 MB sınırını aşıyor.";
     e.target.value = "";
     return;
   }
@@ -447,6 +460,7 @@ onUnmounted(() => {
   <div class="min-h-screen bg-canvas text-txt-primary flex flex-col antialiased select-text">
     <!-- Top Bar Component -->
     <TopBar 
+      :username="username"
       :version="serverVersion"
       :stats="stats" 
       :gateway="gateway"
@@ -508,7 +522,11 @@ onUnmounted(() => {
                         ? 'NAS, ESXi ve ağ donanımları için sıfır açık port ile yalnızca ICMP erişilebilirlik izleme.' 
                         : currentView === 'incidents' 
                           ? 'Sistem kesintileri, otomatik tespit hipotezleri ve operatör değerlendirmeleri.' 
-                          : 'Yapılandırma, envanter ve olay kayıtlarını dışa aktarın veya güvenle geri yükleyin.' 
+                          : currentView === 'users'
+                            ? 'Panele erişen hesaplar ve yetkileri.'
+                            : currentView === 'activity'
+                              ? 'Operatör işlemleri ve sistemin ürettiği uyarılar.'
+                              : 'Yapılandırma, envanter ve olay kayıtlarını dışa aktarın veya güvenle geri yükleyin.' 
               }}
             </p>
           </div>
@@ -516,7 +534,7 @@ onUnmounted(() => {
           <!-- Top Quick Actions -->
           <div class="flex items-center gap-2.5 self-start lg:self-center">
             <!-- Contextual Actions for Ajan Özeti -->
-            <template v-if="currentView === 'devices'">
+            <template v-if="currentView === 'devices' && isAdmin">
               <button 
                 @click="agentOpen = true"
                 class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#181e28] hover:bg-[#1f2736] text-txt-primary border border-[#232936] transition-colors shadow-sm"
@@ -552,7 +570,7 @@ onUnmounted(() => {
 
             <!-- Category Specific Add Device Button -->
             <button 
-              v-if="viewInfo.mode"
+              v-if="viewInfo.mode && isAdmin"
               @click="openAdd(viewInfo.mode)"
               class="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white transition-colors shadow-sm"
             >
@@ -864,7 +882,7 @@ onUnmounted(() => {
                     </td>
                     <td class="py-2.5 px-3 text-right">
                       <button 
-                        @click="classifyTarget = i"
+                        v-if="isAdmin" @click="classifyTarget = i"
                         class="px-2 py-1 rounded bg-[#181e28] hover:bg-[#1f2736] text-txt-primary border border-[#232936] text-[11px] transition-colors"
                       >
                         Sınıflandır
@@ -1073,7 +1091,7 @@ onUnmounted(() => {
                 {{ currentDevices.length ? 'Arama terimini veya filtre parametrelerini temizleyip tekrar deneyin.' : 'Bu izleme kategorisine ilk hedefi elle ekleyerek başlayabilirsiniz.' }}
               </p>
               <button 
-                v-if="!currentDevices.length"
+                v-if="!currentDevices.length && isAdmin"
                 @click="openAdd(viewInfo.mode)"
                 class="px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-500 text-white font-medium transition-colors shadow-sm mt-1"
               >
@@ -1199,7 +1217,7 @@ onUnmounted(() => {
                   </td>
                   <td class="py-3 px-4 text-right">
                     <button 
-                      @click="classifyTarget = i"
+                      v-if="isAdmin" @click="classifyTarget = i"
                       class="px-2.5 py-1 rounded bg-[#181e28] hover:bg-[#1f2736] text-txt-primary border border-[#232936] text-xs transition-colors"
                     >
                       Sınıflandır
@@ -1218,6 +1236,9 @@ onUnmounted(() => {
         </section>
 
         <!-- VIEW 6: Backups (Yedekleme Merkezi) -->
+        <UserManagement v-if="currentView === 'users'" :username="username" />
+        <ActivityLog v-if="currentView === 'activity'" />
+
         <div v-if="currentView === 'backups'" class="grid grid-cols-1 md:grid-cols-2 gap-6">
           <!-- Export Card -->
           <section class="rounded-lg bg-[#141820] border border-[#232936] p-6 flex flex-col justify-between gap-5 shadow-sm text-xs">
@@ -1261,7 +1282,7 @@ onUnmounted(() => {
               <label class="flex flex-col items-center justify-center border-2 border-dashed border-[#232936] hover:border-blue-500/50 rounded-lg p-6 bg-[#0c0e12] cursor-pointer transition-colors group">
                 <span class="material-symbols-outlined text-[32px] text-txt-muted group-hover:text-blue-400 transition-colors">upload_file</span>
                 <span class="mt-2 text-txt-primary font-medium text-xs">JSON Yedek Dosyasını Seçin</span>
-                <span class="text-[10px] text-txt-muted mt-1">Maksimum 2 MB</span>
+                <span class="text-[10px] text-txt-muted mt-1">Maksimum 50 MB</span>
                 <input 
                   type="file" 
                   accept="application/json,.json" 
@@ -1359,7 +1380,7 @@ onUnmounted(() => {
       @classified="refresh" 
     />
     <SettingsModal 
-      v-if="settingsOpen" 
+      v-if="settingsOpen && isAdmin" 
       :is-open="true" 
       @close="settingsOpen = false" 
       @saved="refresh(); checkGateway()" 

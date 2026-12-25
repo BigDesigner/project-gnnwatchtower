@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"fmt"
-	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -246,14 +245,13 @@ func printDiagnosticReport(serverURL, token string) {
 	}
 
 	// 5. Live OS Hardware Telemetry Snapshot
-	cpu, ram, disk, netRx, netTx, temp := getSystemMetrics()
-	fmt.Printf("[✓] Canli Donanim Verisi : CPU: %0.1f%% | RAM: %0.1f%% | Disk: %0.1f%% | Ag: ↓%0.1f ↑%0.1f KB/s",
-		math.Round(cpu*10)/10, math.Round(ram*10)/10, math.Round(disk*10)/10,
-		math.Round(netRx*10)/10, math.Round(netTx*10)/10)
-	if temp > 0 {
-		fmt.Printf(" | Sicaklik: %0.1f°C", temp)
+	m := getSystemMetrics()
+	fmt.Printf("[✓] Canli Donanim Verisi : CPU: %s | RAM: %s | Disk: %s | Ag: ↓%s ↑%s | Sicaklik: %s\n",
+		measuredText(m.CPUUsagePct, "%"), measuredText(m.RAMUsagePct, "%"), measuredText(m.DiskUsagePct, "%"),
+		measuredText(m.NetRxKBps, " KB/s"), measuredText(m.NetTxKBps, " KB/s"), measuredText(m.TempCelsius, "°C"))
+	for _, d := range m.Disks {
+		fmt.Printf("    Disk %-20s : %0.1f%% dolu (%0.1f GB)\n", d.Mount, d.UsedPct, float64(d.TotalBytes)/(1<<30))
 	}
-	fmt.Println()
 
 	// 6. Test Heartbeat Delivery
 	if token != "" && dialErr == nil {

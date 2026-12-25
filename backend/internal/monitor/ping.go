@@ -16,8 +16,10 @@ import (
 	"time"
 )
 
-// Serialize OS ping children: preserve one packet per scheduled target.
-var pingMu sync.Mutex
+// Bound concurrent OS ping children. The limit stays well below the worker count so process
+// startup is not starved, while unanswered targets no longer push a mass outage beyond the
+// correlation window as a fully serialized queue did.
+var pingSlots = make(chan struct{}, 8)
 
 var (
 	icmpLogMu      sync.Mutex
@@ -52,8 +54,8 @@ func ProbeICMP(ip string, timeout time.Duration) (bool, *float64, error) {
 	if !models.ValidIP(ip) {
 		return false, nil, fmt.Errorf("invalid ICMP target")
 	}
-	pingMu.Lock()
-	defer pingMu.Unlock()
+	pingSlots <- struct{}{}
+	defer func() { <-pingSlots }()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout+2*time.Second)
 	defer cancel()
 	command := "ping"

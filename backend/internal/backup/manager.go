@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"gnnwatchtower/internal/database"
+	"gnnwatchtower/internal/incident"
 	"gnnwatchtower/internal/models"
 )
 
@@ -42,31 +43,41 @@ func ExportAll() (*BackupBundle, error) {
 	}
 
 	// 1. Settings
-	sRows, err := database.DB.Query("SELECT key, value, description, updated_at FROM system_settings")
-	if err == nil {
-		defer sRows.Close()
-		for sRows.Next() {
-			var s models.SystemSetting
-			var desc sql.NullString
-			if err := sRows.Scan(&s.Key, &s.Value, &desc, &s.UpdatedAt); err == nil {
-				if desc.Valid {
-					s.Description = desc.String
-				}
-				bundle.Settings = append(bundle.Settings, s)
-			}
+	sRows, err := database.DB.Query("SELECT key, COALESCE(value, ''), description, updated_at FROM system_settings")
+	if err != nil {
+		return nil, fmt.Errorf("ayarlar okunamadı: %w", err)
+	}
+	defer sRows.Close()
+	for sRows.Next() {
+		var s models.SystemSetting
+		var desc sql.NullString
+		if err := sRows.Scan(&s.Key, &s.Value, &desc, &s.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("ayarlar okunamadı: %w", err)
 		}
+		if desc.Valid {
+			s.Description = desc.String
+		}
+		bundle.Settings = append(bundle.Settings, s)
+	}
+	if err := sRows.Err(); err != nil {
+		return nil, fmt.Errorf("ayarlar okunamadı: %w", err)
 	}
 
 	// 2. Alert Channels
 	aRows, err := database.DB.Query("SELECT id, name, type, config_json, is_enabled, created_at FROM alert_channels")
-	if err == nil {
-		defer aRows.Close()
-		for aRows.Next() {
-			var a models.AlertChannel
-			if err := aRows.Scan(&a.ID, &a.Name, &a.Type, &a.Config, &a.IsEnabled, &a.CreatedAt); err == nil {
-				bundle.AlertChannels = append(bundle.AlertChannels, a)
-			}
+	if err != nil {
+		return nil, fmt.Errorf("bildirim kanalları okunamadı: %w", err)
+	}
+	defer aRows.Close()
+	for aRows.Next() {
+		var a models.AlertChannel
+		if err := aRows.Scan(&a.ID, &a.Name, &a.Type, &a.Config, &a.IsEnabled, &a.CreatedAt); err != nil {
+			return nil, fmt.Errorf("bildirim kanalları okunamadı: %w", err)
 		}
+		bundle.AlertChannels = append(bundle.AlertChannels, a)
+	}
+	if err := aRows.Err(); err != nil {
+		return nil, fmt.Errorf("bildirim kanalları okunamadı: %w", err)
 	}
 
 	// 3. Devices & their Monitored Services
@@ -77,57 +88,61 @@ func ExportAll() (*BackupBundle, error) {
 		       COALESCE(machine_uuid, ''), COALESCE(agent_version, '')
 		FROM devices
 	`)
-	if err == nil {
-		defer dRows.Close()
-		for dRows.Next() {
-			var d models.Device
-			var mac, osVer, purp, loc, notes, token sql.NullString
-			var checked sql.NullTime
-			var rtt sql.NullFloat64
-			if err := dRows.Scan(&d.ID, &d.Name, &d.IPAddress, &mac, &d.DeviceType, &osVer, &purp, &loc, &notes,
-				&d.IsAgentInstalled, &token, &d.MonitoringProfile, &d.CheckIntervalSeconds, &d.Status,
-				&d.CreatedAt, &d.UpdatedAt, &d.MonitoringMode, &checked, &rtt, &d.MachineUUID, &d.AgentVersion); err == nil {
-				if checked.Valid {
-					d.LastCheckedAt = &checked.Time
-				}
-				if rtt.Valid {
-					v := rtt.Float64
-					d.LastProbeLatencyMS = &v
-				}
-				if mac.Valid {
-					d.MACAddress = mac.String
-				}
-				if osVer.Valid {
-					d.OSVersion = osVer.String
-				}
-				if purp.Valid {
-					d.Purpose = purp.String
-				}
-				if loc.Valid {
-					d.Location = loc.String
-				}
-				if notes.Valid {
-					d.OperatorNotes = notes.String
-				}
-				if token.Valid {
-					d.AgentToken = token.String
-				}
-
-				// Load services after closing the inventory cursor.
-				var services []models.ServiceMonitored
-				bundle.Devices = append(bundle.Devices, DeviceExportData{
-					Device:   d,
-					Services: services,
-				})
-			}
+	if err != nil {
+		return nil, fmt.Errorf("cihazlar okunamadı: %w", err)
+	}
+	defer dRows.Close()
+	for dRows.Next() {
+		var d models.Device
+		var mac, osVer, purp, loc, notes, token sql.NullString
+		var checked sql.NullTime
+		var rtt sql.NullFloat64
+		if err := dRows.Scan(&d.ID, &d.Name, &d.IPAddress, &mac, &d.DeviceType, &osVer, &purp, &loc, &notes,
+			&d.IsAgentInstalled, &token, &d.MonitoringProfile, &d.CheckIntervalSeconds, &d.Status,
+			&d.CreatedAt, &d.UpdatedAt, &d.MonitoringMode, &checked, &rtt, &d.MachineUUID, &d.AgentVersion); err != nil {
+			return nil, fmt.Errorf("cihazlar okunamadı: %w", err)
 		}
+		if checked.Valid {
+			d.LastCheckedAt = &checked.Time
+		}
+		if rtt.Valid {
+			v := rtt.Float64
+			d.LastProbeLatencyMS = &v
+		}
+		if mac.Valid {
+			d.MACAddress = mac.String
+		}
+		if osVer.Valid {
+			d.OSVersion = osVer.String
+		}
+		if purp.Valid {
+			d.Purpose = purp.String
+		}
+		if loc.Valid {
+			d.Location = loc.String
+		}
+		if notes.Valid {
+			d.OperatorNotes = notes.String
+		}
+		if token.Valid {
+			d.AgentToken = token.String
+		}
+
+		// Load services after closing the inventory cursor.
+		var services []models.ServiceMonitored
+		bundle.Devices = append(bundle.Devices, DeviceExportData{
+			Device:   d,
+			Services: services,
+		})
+	}
+	if err := dRows.Err(); err != nil {
+		return nil, fmt.Errorf("cihazlar okunamadı: %w", err)
 	}
 
-	if dRows != nil {
-		dRows.Close()
-	}
 	for i := range bundle.Devices {
-		bundle.Devices[i].Services = getServicesForDevice(bundle.Devices[i].Device.ID)
+		if bundle.Devices[i].Services, err = getServicesForDevice(bundle.Devices[i].Device.ID); err != nil {
+			return nil, fmt.Errorf("servisler okunamadı: %w", err)
+		}
 	}
 
 	// 4. Incidents
@@ -138,34 +153,39 @@ func ExportAll() (*BackupBundle, error) {
 		ORDER BY started_at DESC
 		LIMIT 1000
 	`)
-	if err == nil {
-		defer iRows.Close()
-		for iRows.Next() {
-			var inc models.DowntimeIncident
-			var resAt sql.NullTime
-			var dur sql.NullInt32
-			var hypo, notes, by sql.NullString
-			if err := iRows.Scan(&inc.ID, &inc.DeviceID, &inc.StartedAt, &resAt, &dur, &inc.ClassifiedCause,
-				&hypo, &inc.OperatorConfirmed, &notes, &by, &inc.CreatedAt); err == nil {
-				if resAt.Valid {
-					inc.ResolvedAt = &resAt.Time
-				}
-				if dur.Valid {
-					d := int(dur.Int32)
-					inc.DurationSeconds = &d
-				}
-				if hypo.Valid {
-					inc.AutoDetectionHypothesis = hypo.String
-				}
-				if notes.Valid {
-					inc.OperatorNotes = notes.String
-				}
-				if by.Valid {
-					inc.ClassifiedBy = by.String
-				}
-				bundle.Incidents = append(bundle.Incidents, inc)
-			}
+	if err != nil {
+		return nil, fmt.Errorf("olaylar okunamadı: %w", err)
+	}
+	defer iRows.Close()
+	for iRows.Next() {
+		var inc models.DowntimeIncident
+		var resAt sql.NullTime
+		var dur sql.NullInt32
+		var hypo, notes, by sql.NullString
+		if err := iRows.Scan(&inc.ID, &inc.DeviceID, &inc.StartedAt, &resAt, &dur, &inc.ClassifiedCause,
+			&hypo, &inc.OperatorConfirmed, &notes, &by, &inc.CreatedAt); err != nil {
+			return nil, fmt.Errorf("olaylar okunamadı: %w", err)
 		}
+		if resAt.Valid {
+			inc.ResolvedAt = &resAt.Time
+		}
+		if dur.Valid {
+			d := int(dur.Int32)
+			inc.DurationSeconds = &d
+		}
+		if hypo.Valid {
+			inc.AutoDetectionHypothesis = hypo.String
+		}
+		if notes.Valid {
+			inc.OperatorNotes = notes.String
+		}
+		if by.Valid {
+			inc.ClassifiedBy = by.String
+		}
+		bundle.Incidents = append(bundle.Incidents, inc)
+	}
+	if err := iRows.Err(); err != nil {
+		return nil, fmt.Errorf("olaylar okunamadı: %w", err)
 	}
 
 	return bundle, nil
@@ -312,28 +332,27 @@ func backupTime(t *time.Time) any {
 	return t.UTC().Format("2006-01-02 15:04:05.999999999")
 }
 
-func getServicesForDevice(devID int) []models.ServiceMonitored {
+func getServicesForDevice(devID int) ([]models.ServiceMonitored, error) {
 	var list []models.ServiceMonitored
 	rows, err := database.DB.Query(`
-		SELECT id, device_id, name, check_type, target_port, target_path, expected_status_code, status, response_time_ms
+		SELECT id, device_id, name, check_type, target_port, target_path, expected_status_code, COALESCE(status, 'unknown'), COALESCE(response_time_ms, 0)
 		FROM services_monitored WHERE device_id = $1
 	`, devID)
 	if err != nil {
-		return list
+		return nil, err
 	}
 	defer rows.Close()
 
 	for rows.Next() {
 		var s models.ServiceMonitored
 		var targetPath sql.NullString
-		if err := rows.Scan(&s.ID, &s.DeviceID, &s.Name, &s.CheckType, &s.TargetPort, &targetPath, &s.ExpectedStatusCode, &s.Status, &s.ResponseTimeMS); err == nil {
-			if targetPath.Valid {
-				s.TargetPath = targetPath.String
-			}
-			list = append(list, s)
+		if err := rows.Scan(&s.ID, &s.DeviceID, &s.Name, &s.CheckType, &s.TargetPort, &targetPath, &s.ExpectedStatusCode, &s.Status, &s.ResponseTimeMS); err != nil {
+			return nil, err
 		}
+		s.TargetPath = targetPath.String
+		list = append(list, s)
 	}
-	return list
+	return list, rows.Err()
 }
 
 // EnsureBackupPermissions enforces 0700 on backupDir and migrates all existing archives to 0600
@@ -379,18 +398,48 @@ func StartDailyBackupScheduler(backupDir string) {
 			if now.Hour() == 3 && now.Minute() < 35 {
 				filename := filepath.Join(backupDir, fmt.Sprintf("gnnwatchtower-auto-backup-%s.json", now.Format("2006-01-02")))
 				if _, err := os.Stat(filename); os.IsNotExist(err) {
-					bundle, err := ExportAll()
-					if err == nil {
-						data, _ := json.MarshalIndent(bundle, "", "  ")
-						_ = os.WriteFile(filename, data, 0600)
+					if err := writeBackup(filename); err != nil {
+						log.Printf("[Backup Engine] HATA: Günlük yedek alınamadı: %v", err)
+						const detail = "Günlük otomatik yedek kaydedilemedi. Ayrıntı sunucu günlüğündedir."
+						database.LogActivity("sistem", "YEDEKLEME HATASI", "", detail)
+						incident.DispatchAlert("GNNwatchtower", "yerel sunucu", "YEDEKLEME HATASI", detail)
+					} else {
 						log.Printf("[Backup Engine] Automated daily backup saved to %s (permissions: 0600)", filename)
 						cleanOldBackups(backupDir, 30*24*time.Hour)
-						pruneOldMetrics()
 					}
+					pruneOldMetrics()
 				}
 			}
 		}
 	}()
+}
+
+// writeBackup publishes a complete file or none: a partial archive must never look like a backup.
+func writeBackup(filename string) error {
+	bundle, err := ExportAll()
+	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(bundle, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(filename), ".backup-*") // created with 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filename)
 }
 
 func cleanOldBackups(dir string, maxAge time.Duration) {
@@ -422,7 +471,8 @@ func pruneOldMetrics() {
 			return execErr
 		}
 		removed, _ = res.RowsAffected()
-		return nil
+		_, execErr = database.DB.Exec(`DELETE FROM activity_log WHERE created_at < datetime('now', '-365 days')`)
+		return execErr
 	})
 	if err != nil {
 		log.Printf("[Backup Engine] Metrics retention cleanup failed: %v", err)

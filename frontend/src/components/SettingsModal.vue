@@ -29,6 +29,13 @@
           Bildirim Kanalları
         </button>
         <button 
+          @click="activeTab = 'thresholds'"
+          :class="activeTab === 'thresholds' ? 'border-b-2 border-brand-500 text-white font-medium' : 'text-txt-secondary hover:text-white'"
+          class="px-3 py-1.5 transition-colors"
+        >
+          Uyarı Eşikleri
+        </button>
+        <button 
           @click="activeTab = 'backup'"
           :class="activeTab === 'backup' ? 'border-b-2 border-brand-500 text-white font-medium' : 'text-txt-secondary hover:text-white'"
           class="px-3 py-1.5 transition-colors"
@@ -239,6 +246,26 @@
           </div>
         </div>
 
+        <div v-if="activeTab === 'thresholds'" class="flex flex-col gap-4">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label class="flex flex-col gap-1 text-txt-muted font-medium">CPU eşiği (%)
+              <input v-model="settings.cpu_alert_threshold" type="number" min="0" max="100" step="1" class="bg-[#0c0e12] border border-[#232936] rounded px-3 py-2 text-txt-primary focus:outline-none focus:border-blue-500 font-mono" />
+            </label>
+            <label class="flex flex-col gap-1 text-txt-muted font-medium">Bellek eşiği (%)
+              <input v-model="settings.ram_alert_threshold" type="number" min="0" max="100" step="1" class="bg-[#0c0e12] border border-[#232936] rounded px-3 py-2 text-txt-primary focus:outline-none focus:border-blue-500 font-mono" />
+            </label>
+            <label class="flex flex-col gap-1 text-txt-muted font-medium">Disk eşiği (%)
+              <input v-model="settings.disk_alert_threshold" type="number" min="0" max="100" step="1" class="bg-[#0c0e12] border border-[#232936] rounded px-3 py-2 text-txt-primary focus:outline-none focus:border-blue-500 font-mono" />
+            </label>
+            <label class="flex flex-col gap-1 text-txt-muted font-medium">SSL bitiş uyarısı (gün)
+              <input v-model="settings.tls_warning_days" type="number" min="0" max="90" step="1" class="bg-[#0c0e12] border border-[#232936] rounded px-3 py-2 text-txt-primary focus:outline-none focus:border-blue-500 font-mono" />
+            </label>
+          </div>
+          <p class="text-txt-muted leading-relaxed">
+            Kullanım en az 5 dakika eşiğin üzerinde kalırsa bildirim gönderilir; eşiğin 5 puan altına inince düzeldi bildirimi gelir. 0 değeri o uyarıyı kapatır.
+          </p>
+        </div>
+
         <!-- Tab 3: Backup & Portability -->
         <div v-if="activeTab === 'backup'" class="flex flex-col gap-4">
           <div class="p-4 rounded border border-[#232936] bg-[#0c0e12]/60 flex flex-col gap-3">
@@ -311,6 +338,10 @@ const editableKeys = [
   'client_location',
   'default_gateway',
   'power_outage_threshold_count',
+  'cpu_alert_threshold',
+  'ram_alert_threshold',
+  'disk_alert_threshold',
+  'tls_warning_days',
   'telegram_bot_token',
   'telegram_chat_id',
   'telegram_enabled',
@@ -328,6 +359,10 @@ const settings = ref({
   client_location: '',
   default_gateway: '',
   power_outage_threshold_count: '3',
+  cpu_alert_threshold: '95',
+  ram_alert_threshold: '95',
+  disk_alert_threshold: '90',
+  tls_warning_days: '14',
   telegram_bot_token: '',
   telegram_chat_id: '',
   telegram_enabled: 'false',
@@ -388,7 +423,7 @@ const sendTestAlert = async (channel) => {
       brevo_sender_name: settings.value.brevo_sender_name,
       brevo_recipient_email: settings.value.brevo_recipient_email
     })
-    testResults.value[channel] = { success: true, message: (res.message || '✓ Gönderildi!') + ' (Kanal Aktif Edildi)' }
+    testResults.value[channel] = { success: true, message: (res.message || '✓ Gönderildi!') + ' Kanalı açmak için ayarları kaydedin.' }
     if (channel === 'telegram') settings.value.telegram_enabled = 'true'
     if (channel === 'discord') settings.value.discord_enabled = 'true'
     if (channel === 'brevo') settings.value.brevo_enabled = 'true'

@@ -34,9 +34,9 @@ func TestICMPBoundaryCadenceIncidents(t *testing.T) {
 			t.Fatal("unexpected target")
 		}
 		return online, &rtt, nil
-	}, websiteProbe: func(string, time.Duration) (bool, float64, int, string) {
+	}, websiteProbe: func(string, time.Duration) websiteResult {
 		t.Fatal("ICMP dispatched HTTP")
-		return false, 0, 0, ""
+		return websiteResult{}
 	}, serviceProbe: func(models.ServiceMonitored, string) { t.Fatal("ICMP dispatched service") }, notify: func(_, _, event, _ string) { events = append(events, event) }}
 	check := func() {
 		t.Helper()

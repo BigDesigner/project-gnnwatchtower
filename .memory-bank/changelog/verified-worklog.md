@@ -205,3 +205,16 @@ Restored the operator-requested single-line installation and update commands at 
 ## 2026-10-16 — Reachability alarm hotfix
 
 Serialized existing OS ICMP subprocesses, allowed process startup overhead separately from the unchanged reply timeout, and classified local process deadline expiry as unknown. Added bounded failure diagnostics to existing runtime logs. A single failed ICMP observation becomes unknown; only a second consecutive scheduled failure opens an outage, without retries or additional traffic. Fresh authenticated agent telemetry is rechecked in the observation transaction before accepting an offline server result; failed ICMP does not fabricate a last-success timestamp. No new protocol, listener, credentials or privileges. Focused monitor/API tests and Linux zero-CGO build used; customer root cause remains unconfirmed until failure diagnostics are observed.
+
+## 2026-12-25 — 0.4.18 project-review fixes (local, uncommitted)
+
+Built on the uncommitted 2026-12-04 remediation; exposure delta recorded beforehand in [the assessment](../audits/exposure-assessment-0.4.18-2026-12-25.md).
+
+- Alert correctness: a clean agent shutdown no longer yields RECOVERY then DOWNTIME; three-failure confirmation covers websites and servers; at most eight pings run concurrently instead of one, so mass outages stay inside the correlation window; HTTP 404/410 count as failures.
+- New alerts: silent agent, monitored service, sustained CPU/RAM/disk, website certificate expiry, failed nightly backup, appliance certificate renewal.
+- Agent: unmeasured values are sent as null, never zero; all local fixed volumes are reported. Linux disk percentages now match `df` and may read slightly lower than before on ext4.
+- Reliability: backup import accepts 50 MiB; nightly backups are atomic and failures are reported; the self-issued certificate renews 30 days before expiry with the same key.
+- Panel: metric history up to 30 days, viewer role, user management, activity log, alert thresholds, bundled fonts. axios and postcss-selector-parser updated; npm audit reports zero findings.
+- Added CI. The broken bootstrap-password test now checks the documented credential.
+
+Validation: Go vet for macOS, Linux and Windows targets; all Go tests on macOS; frontend tests and locked production build; browser review against an isolated instance with synthetic data. Not run: Docker build, a real Windows or Linux agent, the CI workflow itself, and delivery to a real notification channel.

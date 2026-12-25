@@ -94,8 +94,8 @@ export default {
     const res = await client.delete(`/devices/${id}`)
     return res.data
   },
-  async getDeviceTelemetry(id) {
-    const res = await client.get(`/devices/${id}/telemetry`)
+  async getDeviceTelemetry(id, hours) {
+    const res = await client.get(`/devices/${id}/telemetry`, { params: hours ? { hours } : {} })
     return res.data
   },
   async addService(deviceId, data) {
@@ -117,6 +117,28 @@ export default {
     return res.data
   },
 
+  // Users & activity log (administrators)
+  async getUsers() {
+    const res = await client.get('/users')
+    return res.data
+  },
+  async createUser(data) {
+    const res = await client.post('/users', data)
+    return res.data
+  },
+  async resetUserPassword(id, password) {
+    const res = await client.post(`/users/${id}/reset-password`, { password })
+    return res.data
+  },
+  async deleteUser(id) {
+    const res = await client.delete(`/users/${id}`)
+    return res.data
+  },
+  async getActivity() {
+    const res = await client.get('/activity')
+    return res.data
+  },
+
   // Settings
   async getSettings() {
     const res = await client.get('/settings')
@@ -133,11 +155,11 @@ export default {
 
   // Backup & Restore
   async exportBackup() {
-    const res = await client.get('/backup/export')
+    const res = await client.get('/backup/export', { timeout: 120000 })
     return res.data
   },
   async importBackup(bundle) {
-    const res = await client.post('/backup/import', bundle)
+    const res = await client.post('/backup/import', bundle, { timeout: 120000 })
     return res.data
   },
 

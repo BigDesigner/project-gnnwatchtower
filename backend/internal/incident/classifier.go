@@ -62,6 +62,7 @@ func EvaluateSimultaneousOutages(triggerDeviceID int, incidentID int) {
 		FROM downtime_incidents
 		WHERE started_at >= datetime('now', '-60 seconds')
 		  AND resolved_at IS NULL
+		  AND classified_cause != 'planned_maintenance'
 	`).Scan(&count)
 
 	if err != nil {
@@ -78,14 +79,14 @@ func EvaluateSimultaneousOutages(triggerDeviceID int, incidentID int) {
 
 	// If threshold or more devices failed simultaneously, classify as power outage / core switch failure
 	if count >= threshold {
-		log.Printf("[Incident Engine] Simultaneous failure detected: %d devices down together (threshold=%d). Classifying as power outage.", count, threshold)
+		log.Printf("[Incident Engine] Simultaneous failure detected: %d devices down together (threshold=%d). Root cause remains unverified.", count, threshold)
 
-		hypothesis := fmt.Sprintf("Toplu Kesinti Korelasyonu: %d cihaz aynı anda kesintiye uğradı (Olası Elektrik Kesintisi veya Switch Arızası)", count)
+		hypothesis := fmt.Sprintf("Toplu kesinti korelasyonu: %d cihazdan yanıt alınamadı; elektrik veya ağ arızası doğrulanmadı", count)
 
 		_ = database.WithWriteLock(func() error {
 			_, _ = database.DB.Exec(`
 				UPDATE downtime_incidents
-				SET classified_cause = 'power_outage',
+				SET classified_cause = 'network_failure',
 				    auto_detection_hypothesis = $1
 				WHERE started_at >= datetime('now', '-90 seconds')
 				  AND resolved_at IS NULL
@@ -348,7 +349,7 @@ func FormatSlackAlert(company, location, device, ip, alertType, detail, timestam
 }
 
 // DispatchAlert sends notifications to configured external channels (Brevo Email, Telegram, Discord)
-func DispatchAlert(deviceName, ip, alertType, detail string) {
+func dispatchAlertNow(deviceName, ip, alertType, detail string) {
 	if database.DB == nil {
 		return
 	}

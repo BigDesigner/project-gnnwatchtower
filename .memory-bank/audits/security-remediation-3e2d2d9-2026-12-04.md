@@ -1,0 +1,21 @@
+# Remediation exposure assessment
+
+Scope: address A02-A06 from audit-3e2d2d9.md; keep the explicitly accepted admin/admin bootstrap choice. No target service, listener, capability, remote credential or runtime dependency is added. Ingestion budgets reject excess work on existing routes; redirects are limited to the configured origin; update streams get fixed size ceilings. Bounded notification correlation delays reachability notifications for up to 60 seconds, consolidates outages/recoveries and retains incident records; transient outages recovered inside the window have no external notification. Build dependencies are updated without adding a production frontend server. No customer-facing deployment, password reset or provider message is authorized by this implementation step.
+
+## Implemented controls
+
+- A01 intentionally unchanged: fresh admin/admin, mandatory password change, no existing-account reset.
+- A02: Vite 8.4.1 and Vue plugin 6.1.1; fixed follow-redirects and selector parser overrides. Static production assets rebuilt. Go module graph refreshed, unused CORS module removed by tidy. Go minimum is now 1.26.11; the native installer obtains a sufficiently recent compiler and Docker uses the official Go builder. No HTTP/3 listener is enabled by the Gin dependency update.
+- A03: enrollment has 8 concurrent slots, 20 requests/second globally (burst 40), 5/second/source (burst 20); reports have 32 slots, 200/second globally (burst 400), 50/second/source (burst 100). Authenticated device reports get 0.2/second (burst 6) before writes. Excess work receives HTTP 429/Retry-After: 5. Source maps and device budgets are bounded with idle cleanup. Direct peer addresses are used because trusted proxies remain disabled. Large fleets behind a shared proxy/NAT must account for the aggregate source budget; these are resource ceilings, not an unlimited-fleet guarantee.
+- A04: website redirects must preserve configured scheme, host and port. Cross-origin redirects stop at the original 3xx response; operators should configure the canonical URL when final-content checking is desired. Existing DNS validation and dial binding remain in place.
+- A05: update streams are capped at 128 MiB plus one overflow-detection byte, with failed temporary files removed; declared oversized responses are rejected immediately. Enrollment, heartbeat instruction and signer-key JSON reads are capped at 64 KiB. TLS/signature/checksum checks remain mandatory.
+- A06: one bounded queue (512) and one correlation goroutine hold at most 4,096 pending devices per transition kind. Notifications are correlated for up to 60 seconds, both outages and recoveries aggregate at the configured threshold, and same-window transient outages are suppressed externally. Incident persistence remains immediate and independent. Pending notifications are best-effort and do not survive restart; capacity drops are logged. Correlation identifies an unverified shared failure, not measured power loss. Existing provider queue and cooldown remain unchanged.
+
+## Validation
+
+- npm clean install and Vite production build completed successfully; npm audit returned zero advisories across the resolved dependency tree.
+- Official govulncheck initially identified GO-2026-6859 in Go 1.26.10; the minimum compiler was raised to 1.26.11 and the repeated scan returned `No vulnerabilities found`.
+- Linux amd64 server and agent cross-compilation passed with CGO disabled. Windows amd64 agent cross-compilation passed. Vite production build passed. These are compilation checks, not deployment or Windows runtime tests.
+- The existing mandatory-password-change test still expected the retired bootstrap-password file. Its fixture now uses the operator-selected admin password; application bootstrap behavior is unchanged. Focused existing API, incident and monitor test suites passed.
+- govulncheck analyzed the current module graph and reachable symbols for the Darwin analysis host; the clean result is not a claim that every platform or future advisory is covered.
+- No live customer deployment, database reset, account change, firewall/service change or external notification was performed. Agent-side limits take effect only after deploying the rebuilt agent. Pending correlation notifications are not persisted across restart.

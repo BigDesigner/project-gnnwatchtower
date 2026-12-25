@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -90,12 +88,7 @@ func TestMandatoryPasswordChangeFlow(t *testing.T) {
 	}
 
 	// 1. Login with initial admin credentials
-	pwBytes, err := os.ReadFile(database.BootstrapPasswordPath)
-	if err != nil {
-		t.Fatalf("failed reading bootstrap password: %v", err)
-	}
-	defer os.Remove(database.BootstrapPasswordPath)
-	initialPassword := strings.TrimSpace(string(pwBytes))
+	initialPassword := "admin"
 
 	loginBody := bytes.NewBufferString(fmt.Sprintf(`{"username":"admin","password":%q}`, initialPassword))
 	w := httptest.NewRecorder()
@@ -259,4 +252,3 @@ func TestLogoutRevocation(t *testing.T) {
 		t.Fatalf("expected 401 after logout, got %d", w.Code)
 	}
 }
-

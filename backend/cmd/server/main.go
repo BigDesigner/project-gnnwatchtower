@@ -59,11 +59,11 @@ func ensureSelfSignedCert(certPath, keyPath string) error {
 	template := x509.Certificate{
 		SerialNumber: serialNumber,
 		Subject: pkix.Name{
-			Organization: []string{"GNNwatchtower Appliance"},
+			Organization: []string{applianceCertOrganization},
 			CommonName:   "gnnwatchtower.local",
 		},
 		NotBefore:             time.Now().Add(-1 * time.Hour),
-		NotAfter:              time.Now().Add(820 * 24 * time.Hour), // Safari/macOS compliant (<= 825 days)
+		NotAfter:              time.Now().Add(applianceCertLifetime),
 		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
@@ -194,10 +194,14 @@ func main() {
 		if err != nil {
 			log.Fatalf("[HATA] Parola hash üretilemedi: %v", err)
 		}
-		_, err = db.Exec("UPDATE users SET password_hash = $1, must_change_password = 0 WHERE username = 'admin'", newHash)
+		result, err := db.Exec("UPDATE users SET password_hash = $1, must_change_password = 0 WHERE username = 'admin'", newHash)
 		if err != nil {
 			log.Fatalf("[HATA] Parola güncellenemedi: %v", err)
 		}
+		if n, _ := result.RowsAffected(); n == 0 {
+			log.Fatalf("[HATA] 'admin' kullanıcısı bulunamadı; parola değiştirilmedi.")
+		}
+		database.LogActivity("konsol", "'admin' parolası konsoldan sıfırlandı", "", "")
 		_ = os.Remove(database.BootstrapPasswordPath)
 		log.Println("[GNNwatchtower Auth] ======================================================")
 		log.Println("[GNNwatchtower Auth] BAŞARILI: 'admin' kullanıcısının parolası güncellendi!")
@@ -259,18 +263,21 @@ func main() {
 	if err := ensureSelfSignedCert(certFile, keyFile); err != nil {
 		log.Fatal(err)
 	}
-	if err := api.ConfigureTLSCertificate(certFile); err != nil {
+	certificate := &applianceTLS{certFile: certFile, keyFile: keyFile}
+	if _, err := certificate.load(); err != nil {
 		log.Fatal(err)
 	}
-	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
-	if err != nil {
-		log.Fatal(err)
-	}
+	certificate.check(time.Now())
+	go func() {
+		for now := range time.Tick(24 * time.Hour) {
+			certificate.check(now)
+		}
+	}()
 	listener, err := net.Listen("tcp", server.Addr)
 	if err != nil {
 		log.Fatal(err)
 	}
-	tlsListener := newProtocolListener(listener, &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12})
+	tlsListener := newProtocolListener(listener, &tls.Config{GetCertificate: certificate.GetCertificate, MinVersion: tls.VersionTLS12})
 	go func() {
 		log.Printf("[Server] HTTPS listening on %s", server.Addr)
 		if err := server.Serve(tlsListener); err != nil && err != http.ErrServerClosed {

@@ -31,6 +31,7 @@ func migrateMonitoring(db *sql.DB) error {
 	rows.Close()
 	for _, col := range []struct{ name, definition string }{
 		{"monitoring_mode", "TEXT NOT NULL DEFAULT ''"}, {"last_checked_at", "DATETIME"}, {"last_probe_latency_ms", "REAL"}, {"probe_error", "TEXT NOT NULL DEFAULT ''"}, {"http_result", "TEXT NOT NULL DEFAULT ''"},
+		{"agent_shutdown_at", "DATETIME"}, {"agent_silent", "INTEGER NOT NULL DEFAULT 0"}, {"disks_json", "TEXT NOT NULL DEFAULT ''"}, {"tls_expires_at", "DATETIME"}, {"tls_alert_stage", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if !columns[col.name] {
 			if _, err = db.Exec("ALTER TABLE devices ADD COLUMN " + col.name + " " + col.definition); err != nil {
@@ -86,7 +87,7 @@ func migrateMonitoring(db *sql.DB) error {
 	if _, err = tx.Exec(`DELETE FROM system_settings WHERE key='scan_subnet'`); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(`CREATE INDEX IF NOT EXISTS idx_metrics_device_latest ON system_metrics(device_id,id); CREATE INDEX IF NOT EXISTS idx_incidents_device_open ON downtime_incidents(device_id,resolved_at);`); err != nil {
+	if _, err = tx.Exec(`CREATE INDEX IF NOT EXISTS idx_metrics_device_latest ON system_metrics(device_id,id); CREATE INDEX IF NOT EXISTS idx_incidents_device_open ON downtime_incidents(device_id,resolved_at); CREATE INDEX IF NOT EXISTS idx_metrics_device_time ON system_metrics(device_id,recorded_at);`); err != nil {
 		return err
 	}
 	// Database constraints cover all writers, including old API call paths.

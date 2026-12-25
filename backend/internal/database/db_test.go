@@ -3,7 +3,6 @@ package database
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"os"
 	"strings"
 	"testing"
 )
@@ -65,16 +64,9 @@ func TestInitialAdminPasswordEnforcesChange(t *testing.T) {
 		t.Fatalf("failed querying admin user: %v", err)
 	}
 
-	pwBytes, err := os.ReadFile(BootstrapPasswordPath)
-	if err != nil {
-		t.Fatalf("failed reading bootstrap password: %v", err)
-	}
-	defer os.Remove(BootstrapPasswordPath)
-	initialPassword := strings.TrimSpace(string(pwBytes))
-
-	// Initial password must verify against the saved bootstrap password
-	if !VerifyPassword(initialPassword, adminHash) {
-		t.Fatalf("expected initial admin password to verify against bootstrap file, but verification failed")
+	// The documented bootstrap credential is admin/admin, valid only until the forced change.
+	if !VerifyPassword("admin", adminHash) {
+		t.Fatal("documented bootstrap password does not verify")
 	}
 
 	// Must enforce password change

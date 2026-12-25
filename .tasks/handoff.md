@@ -1,5 +1,9 @@
 # Session Handoff (GNNwatchtower)
 
+## 2026-12-25 — 0.4.18 prepared locally
+
+Every finding of the 2026-12-25 project review was addressed on top of the uncommitted 2026-12-04 security remediation. See the [worklog](../.memory-bank/changelog/verified-worklog.md) for evidence. Nothing was committed, tagged or deployed. The database gains columns and two tables through idempotent migrations; restore a pre-update copy when rolling back. The bootstrap credential `admin/admin` with forced change is an accepted operator decision and was left unchanged.
+
 ## 2026-10-16 — Approved redesign implemented locally
 
 The monitoring redesign and TASK-001 are implemented. Local regression tests, frontend build and isolated browser review passed. See [validation report](../.memory-bank/audits/monitoring-redesign-validation-2026-10-16.md) for evidence and rollback requirements. No production database, fleet, firewall or deployment was operated. Do not downgrade an older executable onto the migrated database. Existing security audit debt remains open. Older entries below describe historical sessions and are not current fleet-status evidence.

@@ -182,6 +182,7 @@
                 <!-- Eski Sürüm: Güncelleme Butonu (+ varsa önceki hata rozeti) -->
                 <template v-else>
                   <button 
+                    v-if="isAdmin"
                     @click="$emit('upgrade', d)"
                     class="text-blue-400 hover:text-blue-300 hover:underline flex items-center gap-1 text-[11px]"
                     :title="targetVersionLabel ? 'Ajanı v' + targetVersionLabel + ' sürümüne güncelle' : 'Ajanı uzaktan son sürüme güncelle'"
@@ -210,11 +211,13 @@
 </template>
 
 <script setup>
-import { computed } from "vue";
+import { computed, inject } from "vue";
 import DeviceStatus from "./DeviceStatus.vue";
 import DeviceActions from "./DeviceActions.vue";
 import { APP_VERSION } from "../version";
 import { dateTime, latency, typeLabels, telemetryCurrent, normalizeVersion, isAgentUpToDate } from "../devicePolicy";
+
+const isAdmin = inject("isAdmin");
 
 const props = defineProps({ 
   now: Number, 

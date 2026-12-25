@@ -102,6 +102,28 @@
       </div>
     </div>
 
+    <div v-if="device.agent_silent" class="p-3 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-300 text-[11px] flex items-start gap-2">
+      <span class="material-symbols-outlined text-[16px] shrink-0">warning</span>
+      <span>Sunucu yanıt veriyor ancak ajan rapor göndermiyor. Ajan servisinin çalıştığını sunucu üzerinde kontrol edin.</span>
+    </div>
+
+    <!-- All measured volumes -->
+    <div v-if="telemetryCurrent(device, now) && (device.disks || []).length > 1" class="flex flex-col gap-2">
+      <span class="font-medium text-txt-primary">Diskler</span>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+        <div v-for="v in device.disks" :key="v.mount" class="p-2.5 rounded bg-[#0c0e12] border border-[#232936] flex flex-col gap-1.5">
+          <div class="flex items-center justify-between gap-2 font-mono text-[11px]">
+            <span class="text-txt-primary truncate" :title="v.mount">{{ v.mount }}</span>
+            <span :class="getTextColor(v.used_pct)">{{ v.used_pct.toFixed(1) }}%</span>
+          </div>
+          <div class="w-full h-1 bg-[#181e28] rounded-full overflow-hidden">
+            <div class="h-full rounded-full" :class="getBarColor(v.used_pct)" :style="{ width: v.used_pct + '%' }"></div>
+          </div>
+          <span class="text-[10px] text-txt-muted">Toplam {{ capacity(v.total_bytes) }}</span>
+        </div>
+      </div>
+    </div>
+
     <!-- Network & Temperature Strip (when available) -->
     <div v-if="telemetryCurrent(device, now) && (typeof device.latest_net_rx === 'number' || typeof device.latest_net_tx === 'number' || typeof device.latest_temp === 'number')" class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[11px]">
       <div class="px-3 py-2 rounded bg-[#0c0e12] border border-[#232936] flex items-center justify-between font-mono">
@@ -141,7 +163,7 @@
           <div class="flex items-center gap-2">
             <span 
               class="w-2 h-2 rounded-full"
-              :class="s.status === 'online' ? 'bg-emerald-400' : 'bg-rose-400'"
+              :class="s.status === 'online' ? 'bg-emerald-400' : s.status === 'offline' ? 'bg-rose-400' : 'bg-slate-500'"
             ></span>
             <div class="flex flex-col">
               <span class="font-medium text-txt-primary">{{ s.name }}</span>
@@ -152,6 +174,7 @@
             </div>
           </div>
           <button 
+            v-if="isAdmin"
             @click="removeService(s)"
             :disabled="busy"
             class="p-1 rounded text-txt-muted hover:text-rose-400 hover:bg-rose-950/20 transition-colors"
@@ -166,7 +189,7 @@
       </p>
 
       <!-- Add Service Inline Form -->
-      <form @submit.prevent="addService" class="mt-1 flex flex-wrap items-center gap-2 bg-[#0c0e12] p-2.5 rounded border border-[#232936]">
+      <form v-if="isAdmin" @submit.prevent="addService" class="mt-1 flex flex-wrap items-center gap-2 bg-[#0c0e12] p-2.5 rounded border border-[#232936]">
         <input 
           v-model.trim="serviceName" 
           required 
@@ -206,6 +229,8 @@
       <span v-if="serviceError" class="text-rose-400 text-[11px]">{{ serviceError }}</span>
     </div>
 
+    <TelemetryHistory :device-id="device.id" />
+
     <!-- Recent Telemetry Samples Table -->
     <div v-if="metrics.length" class="flex flex-col gap-2 pt-2 border-t border-[#232936]">
       <span class="font-medium text-txt-primary">Son Ölçüm Geçmişi (En Son 10 Kayıt)</span>
@@ -227,7 +252,7 @@
               <td class="py-2 px-3 text-center font-mono" :class="getTextColor(m.ram ?? m.ram_usage)">{{ (m.ram ?? m.ram_usage) != null ? Number(m.ram ?? m.ram_usage).toFixed(1) + '%' : '—' }}</td>
               <td class="py-2 px-3 text-center font-mono" :class="getTextColor(m.disk ?? m.disk_usage)">{{ (m.disk ?? m.disk_usage) != null ? Number(m.disk ?? m.disk_usage).toFixed(1) + '%' : '—' }}</td>
               <td class="py-2 px-3 text-right font-mono text-txt-secondary">
-                {{ m.net_rx != null || m.net_tx != null ? `${Number(m.net_rx || 0).toFixed(1)} / ${Number(m.net_tx || 0).toFixed(1)}` : '—' }}
+                {{ m.net_rx?.toFixed(1) ?? '—' }} / {{ m.net_tx?.toFixed(1) ?? '—' }}
               </td>
             </tr>
           </tbody>
@@ -238,8 +263,9 @@
 </template>
 
 <script setup>
-import { ref } from "vue";
+import { ref, inject } from "vue";
 import api from "../services/api";
+import TelemetryHistory from "./TelemetryHistory.vue";
 import { dateTime, metric, apiError, telemetryCurrent } from "../devicePolicy";
 
 const props = defineProps({ 
@@ -252,6 +278,7 @@ const props = defineProps({
 
 const emit = defineEmits(["close", "changed"]);
 
+const isAdmin = inject("isAdmin");
 const serviceName = ref("");
 const port = ref(null);
 const serviceType = ref("tcp_port");
@@ -259,7 +286,13 @@ const servicePath = ref("");
 const serviceError = ref("");
 const busy = ref(false);
 
+function capacity(bytes) {
+  const gb = bytes / 1024 ** 3;
+  return gb >= 1024 ? (gb / 1024).toLocaleString('tr-TR', { maximumFractionDigits: 1 }) + ' TB' : gb.toLocaleString('tr-TR', { maximumFractionDigits: 1 }) + ' GB';
+}
+
 function getTextColor(val) {
+  if (typeof val !== 'number') return 'text-txt-muted';
   if (val >= 85) return 'text-rose-400';
   if (val >= 70) return 'text-amber-400';
   return 'text-emerald-400';

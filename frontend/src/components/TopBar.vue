@@ -101,6 +101,7 @@
 
       <!-- Quick Add Device Button -->
       <button 
+        v-if="isAdmin"
         @click="$emit('add-device')"
         class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white transition-colors shadow-sm whitespace-nowrap"
         title="Yeni cihaz veya hedef ekle"
@@ -147,9 +148,9 @@
             title="Kullanıcı Menüsü"
           >
             <div class="w-6 h-6 rounded-full bg-[#1e2533] border border-[#2a3447] flex items-center justify-center text-[10px] font-semibold text-txt-secondary">
-              AD
+              {{ username.slice(0, 2).toLocaleUpperCase('tr-TR') || '—' }}
             </div>
-            <span class="text-xs text-txt-secondary hidden xl:inline">Yönetici</span>
+            <span class="text-xs text-txt-secondary hidden xl:inline">{{ username }}</span>
             <span class="material-symbols-outlined text-[14px] text-txt-muted">expand_more</span>
           </button>
 
@@ -159,7 +160,7 @@
             class="absolute right-0 mt-2 w-48 bg-[#141820] border border-[#232936] rounded-md shadow-2xl py-1 z-50 text-xs"
           >
             <div class="px-3 py-1.5 border-b border-[#232936] text-[11px] text-txt-muted">
-              GNNwatchtower Appliance
+              {{ username }} · {{ isAdmin ? 'Yönetici' : 'İzleyici' }}
             </div>
             <button 
               @click="$emit('open-change-password'); isUserMenuOpen = false" 
@@ -169,6 +170,7 @@
               <span>Şifre Değiştir</span>
             </button>
             <button 
+              v-if="isAdmin"
               @click="$emit('open-settings'); isUserMenuOpen = false" 
               class="w-full text-left px-3 py-2 text-txt-secondary hover:text-txt-primary hover:bg-[#1d2432] flex items-center gap-2 transition-colors"
             >
@@ -191,11 +193,17 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, inject, onMounted, onUnmounted } from 'vue'
 import { APP_VERSION } from '../version'
 import { normalizeVersion } from '../devicePolicy'
 
+const isAdmin = inject('isAdmin')
+
 const props = defineProps({
+  username: {
+    type: String,
+    default: ''
+  },
   version: {
     type: String,
     default: ''

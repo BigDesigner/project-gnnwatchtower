@@ -1,7 +1,7 @@
 # GNNwatchtower
 
-[![Sürüm](https://img.shields.io/badge/version-0.4.17-blue)](VERSION)
-[![Go](https://img.shields.io/badge/Go-1.22%2B-00ADD8)](backend/go.mod)
+[![Sürüm](https://img.shields.io/badge/version-0.4.18-blue)](VERSION)
+[![Go](https://img.shields.io/badge/Go-1.26.11%2B-00ADD8)](backend/go.mod)
 [![Vue](https://img.shields.io/badge/Vue-3-4FC08D)](frontend/package.json)
 [![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57)](backend/internal/database/db.go)
 [![CGO](https://img.shields.io/badge/CGO-0-555555)](Dockerfile)
@@ -119,11 +119,14 @@ Panel: `https://localhost:3800`. Uzak ajanlar için ilk başlatmadan önce `.env
 
 ## İzleme kapsamı
 
-- **Ajan Özeti:** Windows/Linux erişilebilirliği ve mevcut ajan ölçümleri.
-- **Web İzleme:** HTTP(S) erişilebilirliği ve yanıt süresi.
+- **Ajan Özeti:** Windows/Linux erişilebilirliği, tüm yerel diskler dahil ajan ölçümleri, 30 güne kadar kullanım geçmişi ve port/servis kontrolü.
+- **Web İzleme:** HTTP(S) erişilebilirliği, yanıt süresi ve SSL sertifikasının bitiş tarihi.
 - **IP Cihazları:** NAS, ESXi ve ağ cihazlarında yalnızca ICMP ping.
 - **Olay Günlüğü:** Kesinti, geri dönüş ve operatör sınıflandırması.
 - **Yedekleme Merkezi:** Ayar, envanter ve olay kayıtlarının JSON yedeği.
+- **Kullanıcılar ve İşlem Kayıtları:** Yönetici/izleyici rolleri ve yapılan değişikliklerin kaydı.
+
+Kesinti, sessiz kalan ajan, duran servis, yüksek CPU/bellek/disk kullanımı ve yaklaşan sertifika bitişi Telegram, Discord veya e-posta ile bildirilir. [Uyarı koşulları](docs/operations.md#uyarılar).
 
 Ağ keşfi kaldırılmıştır. NAS/ESXi izleme için ek yönetim servisi açılmaz veya ajan kurulmaz. Ping, disk/RAID sağlığını ya da cihazın kesin güç durumunu göstermez.
 

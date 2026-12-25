@@ -6,6 +6,8 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -14,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -80,6 +83,11 @@ func GetDevices(c *gin.Context) {
 	if err != nil {
 		c.JSON(500, gin.H{"error": "Envanter okunamadı"})
 		return
+	}
+	if c.GetString("role") != roleAdmin {
+		for i := range devices {
+			devices[i].AgentToken = ""
+		}
 	}
 	c.JSON(200, devices)
 }
@@ -190,6 +198,9 @@ func UpdateDevice(c *gin.Context) {
 		defer tx.Rollback()
 		_, txErr = tx.Exec(`UPDATE devices SET name=?,ip_address=?,mac_address=?,device_type=?,os_version=?,purpose=?,location=?,operator_notes=?,monitoring_profile=?,check_interval_seconds=?,status=CASE WHEN ip_address!=? THEN 'unknown' ELSE status END,last_checked_at=CASE WHEN ip_address!=? THEN NULL ELSE last_checked_at END,last_probe_latency_ms=CASE WHEN ip_address!=? THEN NULL ELSE last_probe_latency_ms END,updated_at=CURRENT_TIMESTAMP WHERE id=?`, d.Name, d.IPAddress, d.MACAddress, d.DeviceType, d.OSVersion, d.Purpose, d.Location, d.OperatorNotes, d.MonitoringProfile, d.CheckIntervalSeconds, d.IPAddress, d.IPAddress, d.IPAddress, id)
 		// Resuming a deliberately suspended monitor requires a new observation.
+		if txErr == nil && oldAddress != d.IPAddress {
+			_, txErr = tx.Exec(`UPDATE devices SET tls_expires_at=NULL,tls_alert_stage=0 WHERE id=?`, id)
+		}
 		if txErr == nil && (oldAddress != d.IPAddress || ((oldProfile == "maintenance" || oldProfile == "paused") && d.MonitoringProfile != "maintenance" && d.MonitoringProfile != "paused")) {
 			_, txErr = tx.Exec(`UPDATE devices SET last_checked_at=NULL,last_probe_latency_ms=NULL,status='unknown',probe_error='',http_result='' WHERE id=?`, id)
 		}
@@ -226,7 +237,7 @@ func DeleteDevice(c *gin.Context) {
 			return fmt.Errorf("Silme işlemi başlatılamadı")
 		}
 		defer tx.Rollback()
-		for _, table := range []string{"services_monitored", "downtime_incidents", "system_metrics"} {
+		for _, table := range []string{"services_monitored", "downtime_incidents", "system_metrics", "resource_alerts"} {
 			if _, e = tx.Exec("DELETE FROM "+table+" WHERE device_id=?", id); e != nil {
 				return fmt.Errorf("Bağlı kayıtlar silinemedi")
 			}
@@ -383,7 +394,7 @@ func ClassifyIncident(c *gin.Context) {
 	var input struct {
 		ClassifiedCause string `json:"classified_cause" binding:"required"` // power_outage, planned_maintenance, system_crash, network_failure
 		OperatorNotes   string `json:"operator_notes"`
-		OperatorName    string `json:"operator_name"`
+		OperatorName    string `json:"-"`
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -397,9 +408,8 @@ func ClassifyIncident(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "Geçersiz olay sınıflandırması"})
 		return
 	}
-	if input.OperatorName == "" {
-		input.OperatorName = "Sistem Operatörü"
-	}
+	// Attribute the decision to the signed-in account, not to a name in the request.
+	input.OperatorName = c.GetString("username")
 
 	err = database.WithWriteLock(func() error {
 		_, execErr := database.DB.Exec(`
@@ -467,6 +477,11 @@ func ImportBackup(c *gin.Context) {
 	if err != nil {
 		// Fallback to direct raw JSON body
 		body, err := io.ReadAll(c.Request.Body)
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Yedek dosyası 50 MB sınırını aşıyor"})
+			return
+		}
 		if err != nil || len(body) == 0 {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Yedek dosyası veya JSON verisi bulunamadı"})
 			return
@@ -570,6 +585,12 @@ func UpdateSettings(c *gin.Context) {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "Varsayılan ağ geçidi için geçerli bir tekil IP adresi girin."})
 				return
 			}
+		} else if limit, ok := map[string]int{"cpu_alert_threshold": 100, "ram_alert_threshold": 100, "disk_alert_threshold": 100, "tls_warning_days": 90}[k]; ok {
+			strVal = strings.TrimSpace(strVal)
+			if n, convErr := strconv.Atoi(strVal); convErr != nil || n < 0 || n > limit {
+				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Uyarı eşikleri 0 ile %d arasında tam sayı olmalıdır; 0 uyarıyı kapatır.", limit)})
+				return
+			}
 		} else if k == "power_outage_threshold_count" {
 			strVal = strings.TrimSpace(strVal)
 			if strVal != "" {
@@ -617,6 +638,12 @@ func UpdateSettings(c *gin.Context) {
 		return
 	}
 
+	keys := make([]string, 0, len(sanitized))
+	for k := range sanitized {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	c.Set("audit_detail", strings.Join(keys, ", ")) // names only; values may be secrets
 	c.JSON(http.StatusOK, gin.H{"message": "Ayarlar başarıyla kaydedildi."})
 }
 
@@ -877,6 +904,7 @@ func AgentEnroll(c *gin.Context) {
 				    device_type = $6,
 				    status = 'online',
 				    agent_upgrade_error = '',
+				    agent_shutdown_at = NULL,
 				    last_seen_at = CURRENT_TIMESTAMP,
 				    updated_at = CURRENT_TIMESTAMP
 				WHERE id = $7
@@ -957,6 +985,9 @@ func AgentHeartbeat(c *gin.Context) {
 		return
 	}
 
+	if !allowDeviceReport(c, devID) {
+		return
+	}
 	alertIP := strings.TrimSpace(report.LocalIP)
 	if alertIP == "" {
 		alertIP = devIP
@@ -985,14 +1016,15 @@ func AgentHeartbeat(c *gin.Context) {
 		_ = database.WithWriteLock(func() error {
 			_, _ = database.DB.Exec(`
 				UPDATE devices 
-				SET status = 'offline', last_status_change_at = CURRENT_TIMESTAMP 
+				SET status = 'offline', last_status_change_at = CURRENT_TIMESTAMP, agent_shutdown_at = CURRENT_TIMESTAMP
 				WHERE id = $1
 			`, devID)
 
 			// Record planned maintenance incident directly!
 			_, _ = database.DB.Exec(`
 				INSERT INTO downtime_incidents (device_id, started_at, classified_cause, auto_detection_hypothesis, operator_notes)
-				VALUES ($1, CURRENT_TIMESTAMP, 'planned_maintenance', 'Ajan Kapanma Bildirimi: ' || $2, 'Ajan tarafından temiz kapanma doğrulandı')
+				SELECT $1, CURRENT_TIMESTAMP, 'planned_maintenance', 'Ajan Kapanma Bildirimi: ' || $2, 'Ajan tarafından temiz kapanma doğrulandı'
+				WHERE NOT EXISTS (SELECT 1 FROM downtime_incidents WHERE device_id = $1 AND resolved_at IS NULL)
 			`, devID, reason)
 			return nil
 		})
@@ -1087,6 +1119,23 @@ func AgentHeartbeat(c *gin.Context) {
 		}
 	}
 
+	// Persist only plausible measurements. Older agents send zero for memory, disk or
+	// temperature they could not read, and those are never genuinely zero.
+	cpu, ram, disk := measuredPercent(report.CPUUsagePct, true), measuredPercent(report.RAMUsagePct, false), measuredPercent(report.DiskUsagePct, false)
+	temp := report.TempCelsius
+	if temp != nil && *temp <= 0 {
+		temp = nil
+	}
+	disks := validDisks(report.Disks)
+	disksJSON := ""
+	if len(disks) > 0 {
+		if encoded, e := json.Marshal(disks); e == nil {
+			disksJSON = string(encoded)
+		}
+	}
+	var wasSilent bool
+	_ = database.DB.QueryRow("SELECT agent_silent FROM devices WHERE id=?", devID).Scan(&wasSilent)
+
 	// Persist heartbeat metrics and resolve open incidents within single-writer serialization
 	var resolvedIncidents int64
 	_ = database.WithWriteLock(func() error {
@@ -1111,22 +1160,31 @@ func AgentHeartbeat(c *gin.Context) {
 			    is_agent_installed = 1,
 			    agent_version = $1,
 			    os_version = COALESCE(NULLIF($2, ''), os_version),
+			    agent_shutdown_at = NULL,
+			    agent_silent = 0,
+			    disks_json = $3,
 			    last_seen_at = CURRENT_TIMESTAMP,
 			    updated_at = CURRENT_TIMESTAMP
-			WHERE id = $3
-		`, agentVer, report.OSName+" "+report.OSVersion, devID)
+			WHERE id = $4
+		`, agentVer, report.OSName+" "+report.OSVersion, disksJSON, devID)
 
 		// Save telemetry metrics
 		_, _ = database.DB.Exec(`
 			INSERT INTO system_metrics (device_id, cpu_usage_pct, ram_usage_pct, disk_usage_pct, temperature_celsius, net_rx_kbps, net_tx_kbps, recorded_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
-		`, devID, report.CPUUsagePct, report.RAMUsagePct, report.DiskUsagePct, report.TempCelsius, report.NetRxKBps, report.NetTxKBps)
+		`, devID, cpu, ram, disk, temp, report.NetRxKBps, report.NetTxKBps)
 
 		return nil
 	})
 	if resolvedIncidents > 0 {
 		incident.DispatchAlert(devName, alertIP, "RECOVERY", "Ajan bağlantısı yeniden kuruldu; sunucu tekrar çevrimiçi.")
 	}
+
+	if wasSilent {
+		database.LogActivity("sistem", "AJAN YENİDEN AKTİF", devName+" ("+alertIP+")", "Ajan yeniden rapor gönderiyor.")
+		incident.DispatchAlert(devName, alertIP, "AJAN YENİDEN AKTİF", "Ajan yeniden rapor gönderiyor.")
+	}
+	incident.EvaluateResources(devID, devName, alertIP, resourceSamples(cpu, ram, disk, disks))
 
 	// Check if this device has a pending upgrade instruction!
 	if upgStatus == "pending" {
@@ -1723,6 +1781,20 @@ func GetDeviceTelemetry(c *gin.Context) {
 	}
 
 	if !requireServerMode(c, devID) {
+		return
+	}
+	if raw := c.Query("hours"); raw != "" {
+		hours, convErr := strconv.Atoi(raw)
+		if convErr != nil || hours < 1 || hours > 720 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Geçmiş aralığı 1 ile 720 saat arasında olmalıdır"})
+			return
+		}
+		points, bucket, histErr := telemetryHistory(devID, hours)
+		if histErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Ölçüm geçmişi okunamadı"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"device_id": devID, "metrics": points, "bucket_seconds": bucket})
 		return
 	}
 	rows, err := database.DB.Query(`

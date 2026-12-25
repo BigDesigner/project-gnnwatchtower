@@ -1,10 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { sections,categoryView,observation,latency,metric,normalizeVersion,compareVersions,isAgentUpToDate } from '../src/devicePolicy.js'
+import { sections,categoryView,observation,latency,metric,normalizeVersion,compareVersions,isAgentUpToDate,metricSegments,daysUntil } from '../src/devicePolicy.js'
 const now = Date.now()
 const base = { name:'Fixture',monitoring_mode:'icmp',monitoring_profile:'active',check_interval_seconds:15,status:'online',last_checked_at:new Date(now-1000).toISOString(),last_probe_latency_ms:1.25 }
 test('three categories are disjoint and all visible menus are Turkish',()=>{
- assert.deepEqual(sections.map(s=>s.label),['Genel Bakış','Ajan Özeti','Web İzleme','IP Cihazları','Olay Günlüğü','Yedekleme Merkezi'])
+ assert.deepEqual(sections.map(s=>s.label),['Genel Bakış','Ajan Özeti','Web İzleme','IP Cihazları','Olay Günlüğü','Yedekleme Merkezi','Kullanıcılar','İşlem Kayıtları'])
+ assert.deepEqual(sections.filter(s=>s.admin).map(s=>s.id),['backups','users','activity'])
  assert.deepEqual(['server','website','icmp'].map(mode=>categoryView({monitoring_mode:mode})),['devices','websites','ip-devices'])
 })
 test('unknown, stale and suspended observations do not become healthy',()=>{
@@ -34,4 +35,14 @@ test('agent version comparison accurately detects up-to-date vs outdated agents'
  assert.equal(isAgentUpToDate({ is_agent_installed: true, agent_version: '0.4.11' }, '0.4.14'), false)
  assert.equal(isAgentUpToDate({ is_agent_installed: true, agent_version: 'unknown' }, '0.4.14'), false)
  assert.equal(isAgentUpToDate({ is_agent_installed: false, agent_version: '0.4.14' }, '0.4.14'), false)
+})
+test('history lines break at missing samples instead of bridging them',()=>{
+ const p=[{t:0,cpu:1},{t:10,cpu:2},{t:20,cpu:null},{t:30,cpu:0},{t:900,cpu:5}]
+ assert.deepEqual(metricSegments(p,'cpu',30).map(s=>s.map(x=>x.t)),[[0,10],[30],[900]])
+ assert.deepEqual(metricSegments(p,'ram',30),[])
+})
+test('certificate days are counted down and unknown stays unknown',()=>{
+ assert.equal(daysUntil(null,now),null)
+ assert.equal(daysUntil(new Date(now+3.5*864e5).toISOString(),now),3)
+ assert.equal(daysUntil(new Date(now-1000).toISOString(),now),-1)
 })

@@ -48,7 +48,18 @@ type Device struct {
 	LatestNetRx *float64 `json:"latest_net_rx,omitempty"`
 	LatestNetTx *float64 `json:"latest_net_tx,omitempty"`
 
+	TLSExpiresAt *time.Time  `json:"tls_expires_at,omitempty"`
+	Disks        []DiskUsage `json:"disks,omitempty"`
+	AgentSilent  bool        `json:"agent_silent,omitempty"`
+
 	Services []ServiceMonitored `json:"services,omitempty"`
+}
+
+// DiskUsage is the measured capacity of one local volume.
+type DiskUsage struct {
+	Mount      string  `json:"mount"`
+	UsedPct    float64 `json:"used_pct"`
+	TotalBytes uint64  `json:"total_bytes"`
 }
 
 // ServiceMonitored represents a network or system service monitored on a device
@@ -116,23 +127,25 @@ type SystemSetting struct {
 
 // AgentReport represents incoming payload from mini-agent
 type AgentReport struct {
-	Token          string          `json:"token"`
-	Hostname       string          `json:"hostname"`
-	LocalIP        string          `json:"local_ip"`
-	MACAddress     string          `json:"mac_address,omitempty"`
-	OSName         string          `json:"os_name"`
-	OSVersion      string          `json:"os_version"`
-	Architecture   string          `json:"arch,omitempty"`
-	AgentVersion   string          `json:"agent_version,omitempty"`
-	MachineUUID    string          `json:"machine_uuid,omitempty"`
-	UpgradeStatus  string          `json:"upgrade_status,omitempty"` // downloading, verifying, applying, failed, success
-	UpgradeError   string          `json:"upgrade_error,omitempty"`
-	CPUUsagePct    float64         `json:"cpu_usage_pct"`
-	RAMUsagePct    float64         `json:"ram_usage_pct"`
-	DiskUsagePct   float64         `json:"disk_usage_pct"`
-	NetRxKBps      float64         `json:"net_rx_kbps"`
-	NetTxKBps      float64         `json:"net_tx_kbps"`
-	TempCelsius    float64         `json:"temp_celsius"`
+	Token         string `json:"token"`
+	Hostname      string `json:"hostname"`
+	LocalIP       string `json:"local_ip"`
+	MACAddress    string `json:"mac_address,omitempty"`
+	OSName        string `json:"os_name"`
+	OSVersion     string `json:"os_version"`
+	Architecture  string `json:"arch,omitempty"`
+	AgentVersion  string `json:"agent_version,omitempty"`
+	MachineUUID   string `json:"machine_uuid,omitempty"`
+	UpgradeStatus string `json:"upgrade_status,omitempty"` // downloading, verifying, applying, failed, success
+	UpgradeError  string `json:"upgrade_error,omitempty"`
+	// A nil measurement means the agent could not read it; it is never stored as zero.
+	CPUUsagePct    *float64        `json:"cpu_usage_pct"`
+	RAMUsagePct    *float64        `json:"ram_usage_pct"`
+	DiskUsagePct   *float64        `json:"disk_usage_pct"`
+	NetRxKBps      *float64        `json:"net_rx_kbps"`
+	NetTxKBps      *float64        `json:"net_tx_kbps"`
+	TempCelsius    *float64        `json:"temp_celsius"`
+	Disks          []DiskUsage     `json:"disks,omitempty"`
 	UptimeSeconds  uint64          `json:"uptime_seconds"`
 	Services       map[string]bool `json:"services"` // e.g. {"nginx": true, "docker": false}
 	IsShuttingDown bool            `json:"is_shutting_down"`

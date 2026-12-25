@@ -19,19 +19,19 @@ var prevNetRx uint64
 var prevNetTx uint64
 var prevNetTime time.Time
 
-func getSystemMetrics() (cpuPct float64, ramPct float64, diskPct float64, netRx float64, netTx float64, temp float64) {
-	ramPct = getLinuxRAM()
-	cpuPct = getLinuxCPU()
-	diskPct = getLinuxDisk()
-	netRx, netTx = getLinuxNetwork()
-	temp = getLinuxTemp()
-	return cpuPct, ramPct, diskPct, netRx, netTx, temp
+func getSystemMetrics() systemMetrics {
+	m := systemMetrics{RAMUsagePct: getLinuxRAM(), CPUUsagePct: getLinuxCPU(), TempCelsius: getLinuxTemp(), Disks: getLinuxDisks()}
+	if root, ok := linuxDiskUsage("/"); ok {
+		m.DiskUsagePct = &root.UsedPct
+	}
+	m.NetRxKBps, m.NetTxKBps = getLinuxNetwork()
+	return m
 }
 
-func getLinuxRAM() float64 {
+func getLinuxRAM() *float64 {
 	f, err := os.Open("/proc/meminfo")
 	if err != nil {
-		return 0
+		return nil
 	}
 	defer f.Close()
 
@@ -61,16 +61,9 @@ func getLinuxRAM() float64 {
 		avail = free + buffers + cached
 	}
 	if total > 0 && avail >= 0 {
-		pct := ((total - avail) / total) * 100.0
-		if pct < 0 {
-			return 0
-		}
-		if pct > 100 {
-			return 100
-		}
-		return pct
+		return measuredPct((total - avail) / total * 100)
 	}
-	return 0
+	return nil
 }
 
 func readLinuxCPUSample() (uint64, uint64, bool) {
@@ -99,11 +92,11 @@ func readLinuxCPUSample() (uint64, uint64, bool) {
 	return 0, 0, false
 }
 
-func getLinuxCPU() float64 {
+func getLinuxCPU() *float64 {
 	if prevCpuTotal == 0 {
 		t1, i1, ok := readLinuxCPUSample()
 		if !ok {
-			return 0
+			return nil
 		}
 		prevCpuTotal = t1
 		prevCpuIdle = i1
@@ -112,7 +105,7 @@ func getLinuxCPU() float64 {
 
 	total, idle, ok := readLinuxCPUSample()
 	if !ok {
-		return 0
+		return nil
 	}
 
 	if prevCpuTotal > 0 && total > prevCpuTotal {
@@ -121,38 +114,46 @@ func getLinuxCPU() float64 {
 		prevCpuTotal = total
 		prevCpuIdle = idle
 		if diffTotal > 0 {
-			pct := (1.0 - diffIdle/diffTotal) * 100.0
-			if pct < 0 {
-				pct = 0
-			}
-			if pct > 100 {
-				pct = 100
-			}
-			return pct
+			return measuredPct((1.0 - diffIdle/diffTotal) * 100)
 		}
 	}
 	prevCpuTotal = total
 	prevCpuIdle = idle
-	return 0
+	return nil
 }
 
-func getLinuxDisk() float64 {
+// linuxDiskUsage matches df: space reserved for root counts as neither used nor available.
+func linuxDiskUsage(mount string) (diskUsage, bool) {
 	var stat syscall.Statfs_t
-	if err := syscall.Statfs("/", &stat); err != nil || stat.Bsize <= 0 {
-		return 0
+	if err := syscall.Statfs(mount, &stat); err != nil || stat.Bsize <= 0 || stat.Blocks == 0 || stat.Bfree > stat.Blocks {
+		return diskUsage{}, false
 	}
-	total := stat.Blocks * uint64(stat.Bsize)
-	free := stat.Bavail * uint64(stat.Bsize)
-	if total > 0 {
-		return float64(total-free) / float64(total) * 100.0
+	used := stat.Blocks - stat.Bfree
+	if used+stat.Bavail == 0 {
+		return diskUsage{}, false
 	}
-	return 0
+	return diskUsage{Mount: mount, UsedPct: *measuredPct(float64(used) / float64(used+stat.Bavail) * 100), TotalBytes: stat.Blocks * uint64(stat.Bsize)}, true
 }
 
-func getLinuxNetwork() (rxKBps float64, txKBps float64) {
+func getLinuxDisks() []diskUsage {
+	f, err := os.Open("/proc/self/mountinfo")
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var disks []diskUsage
+	for _, mount := range localMounts(f) {
+		if d, ok := linuxDiskUsage(mount); ok {
+			disks = append(disks, d)
+		}
+	}
+	return disks
+}
+
+func getLinuxNetwork() (rxKBps, txKBps *float64) {
 	f, err := os.Open("/proc/net/dev")
 	if err != nil {
-		return 0, 0
+		return nil, nil
 	}
 	defer f.Close()
 
@@ -178,12 +179,9 @@ func getLinuxNetwork() (rxKBps float64, txKBps float64) {
 	}
 
 	now := time.Now()
-	if !prevNetTime.IsZero() && totalRx >= prevNetRx && totalTx >= prevNetTx {
-		durationSec := now.Sub(prevNetTime).Seconds()
-		if durationSec > 0 {
-			rxKBps = float64(totalRx-prevNetRx) / durationSec / 1024.0
-			txKBps = float64(totalTx-prevNetTx) / durationSec / 1024.0
-		}
+	if !prevNetTime.IsZero() {
+		seconds := now.Sub(prevNetTime).Seconds()
+		rxKBps, txKBps = counterRate(totalRx, prevNetRx, seconds), counterRate(totalTx, prevNetTx, seconds)
 	}
 
 	prevNetRx = totalRx
@@ -192,34 +190,16 @@ func getLinuxNetwork() (rxKBps float64, txKBps float64) {
 	return rxKBps, txKBps
 }
 
-func getLinuxTemp() float64 {
-	// Try thermal_zone
-	zones, err := filepath.Glob("/sys/class/thermal/thermal_zone*/temp")
-	if err == nil && len(zones) > 0 {
-		for _, z := range zones {
-			content, err := os.ReadFile(z)
-			if err == nil {
-				val, err := strconv.ParseFloat(strings.TrimSpace(string(content)), 64)
-				if err == nil && val > 0 {
-					return val / 1000.0
+func getLinuxTemp() *float64 {
+	for _, pattern := range []string{"/sys/class/thermal/thermal_zone*/temp", "/sys/class/hwmon/hwmon*/temp1_input"} {
+		files, _ := filepath.Glob(pattern)
+		for _, file := range files {
+			if content, err := os.ReadFile(file); err == nil {
+				if v := parseMilliCelsius(content); v != nil {
+					return v
 				}
 			}
 		}
 	}
-
-	// Try hwmon
-	hwmon, err := filepath.Glob("/sys/class/hwmon/hwmon*/temp1_input")
-	if err == nil && len(hwmon) > 0 {
-		for _, h := range hwmon {
-			content, err := os.ReadFile(h)
-			if err == nil {
-				val, err := strconv.ParseFloat(strings.TrimSpace(string(content)), 64)
-				if err == nil && val > 0 {
-					return val / 1000.0
-				}
-			}
-		}
-	}
-
-	return 0
+	return nil
 }

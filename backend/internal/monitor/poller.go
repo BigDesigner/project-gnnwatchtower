@@ -1,7 +1,9 @@
 package monitor
 
 import (
+	"crypto/tls"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -24,9 +26,11 @@ type Poller struct {
 	stopChan     chan struct{}
 	mu           sync.Mutex
 	icmpProbe    func(string, time.Duration) (bool, *float64, error)
-	websiteProbe func(string, time.Duration) (bool, float64, int, string)
+	websiteProbe func(string, time.Duration) websiteResult
 	serviceProbe func(models.ServiceMonitored, string)
 	notify       func(string, string, string, string)
+	// First time each agent became eligible for the silence check in this process.
+	agentWatch map[int]time.Time
 }
 
 var GlobalPoller *Poller
@@ -102,6 +106,7 @@ func (p *Poller) pollDevices() {
 		go func(d models.Device) { defer wg.Done(); defer func() { <-sem }(); p.checkSingleDevice(d) }(d)
 	}
 	wg.Wait()
+	p.checkAgentSilence(time.Now())
 }
 
 func (p *Poller) checkSingleDevice(dev models.Device) {
@@ -130,13 +135,18 @@ func (p *Poller) checkSingleDevice(dev models.Device) {
 		if probe == nil {
 			probe = checkWebsiteReachability
 		}
-		ok, latency, code, proto := probe(dev.IPAddress, 3*time.Second)
-		online = ok
-		if code > 0 {
-			rtt = &latency
-			httpResult = fmt.Sprintf("HTTP %d · %s", code, proto)
+		result := probe(dev.IPAddress, 3*time.Second)
+		online = result.Online
+		if result.Code > 0 {
+			rtt = &result.LatencyMS
+			httpResult = fmt.Sprintf("HTTP %d · %s", result.Code, result.Proto)
+		} else if result.CertificateInvalid {
+			httpResult = "TLS sertifikası geçersiz veya süresi dolmuş"
 		} else {
 			httpResult = "HTTP yanıtı alınamadı"
+		}
+		if result.TLSExpiry != nil {
+			p.checkTLSExpiry(dev, *result.TLSExpiry, time.Now())
 		}
 	} else {
 		probe := p.icmpProbe
@@ -169,6 +179,9 @@ func (p *Poller) checkSingleDevice(dev models.Device) {
 	}
 }
 
+// Time a host may keep answering after its agent announced a clean shutdown.
+const shutdownGrace = 3 * time.Minute
+
 // A completed observation and its incident transition commit atomically.
 func (p *Poller) recordObservation(dev models.Device, status string, rtt *float64, httpResult string) error {
 	var event, mode string
@@ -180,7 +193,8 @@ func (p *Poller) recordObservation(dev models.Device, status string, rtt *float6
 		}
 		defer tx.Rollback()
 		var previous, profile, address, previousProbeNote string
-		if err = tx.QueryRow(`SELECT status,monitoring_mode,monitoring_profile,ip_address,probe_error FROM devices WHERE id=?`, dev.ID).Scan(&previous, &mode, &profile, &address, &previousProbeNote); err != nil {
+		var shutdown sql.NullTime
+		if err = tx.QueryRow(`SELECT status,monitoring_mode,monitoring_profile,ip_address,probe_error,agent_shutdown_at FROM devices WHERE id=?`, dev.ID).Scan(&previous, &mode, &profile, &address, &previousProbeNote, &shutdown); err != nil {
 			return err
 		}
 		if mode != dev.MonitoringMode || address != dev.IPAddress || profile == "paused" || profile == "maintenance" {
@@ -190,7 +204,9 @@ func (p *Poller) recordObservation(dev models.Device, status string, rtt *float6
 		probeNote := ""
 		// A recent authenticated report proves reachability even if one ICMP reply is lost.
 		// Recheck inside the transaction so a concurrent heartbeat cannot be overwritten.
-		if status == "offline" && mode == models.ModeServer {
+		// A clean shutdown notice makes the last report obsolete, however recent it is.
+		const agentCovers = "ICMP yanıtı yok; güncel ajan raporu var"
+		if status == "offline" && mode == models.ModeServer && !shutdown.Valid {
 			var installed bool
 			var reported sql.NullTime
 			if err = tx.QueryRow(`SELECT d.is_agent_installed,m.recorded_at FROM devices d LEFT JOIN system_metrics m ON m.id=(SELECT MAX(id) FROM system_metrics WHERE device_id=d.id) WHERE d.id=?`, dev.ID).Scan(&installed, &reported); err != nil {
@@ -199,18 +215,26 @@ func (p *Poller) recordObservation(dev models.Device, status string, rtt *float6
 			if installed && reported.Valid && time.Since(reported.Time) >= -30*time.Second && time.Since(reported.Time) <= 90*time.Second {
 				status = "online"
 				rtt = nil
-				probeNote = "ICMP yanıtı yok; güncel ajan raporu var"
+				probeNote = agentCovers
 			}
 		}
 		// Confirm three scheduled failures without extra packets or protocol fallback.
 		const pendingICMP = "ICMP yanıtı alınamadı; doğrulama bekleniyor"
 		const secondICMP = "ICMP yanıtı alınamadı (2/3); doğrulama bekleniyor"
-		if status == "offline" && mode == models.ModeICMP && previous != "offline" {
-			if previous != "unknown" || previousProbeNote != secondICMP {
+		const pendingHTTP = "Web yanıtı alınamadı; doğrulama bekleniyor"
+		const secondHTTP = "Web yanıtı alınamadı (2/3); doğrulama bekleniyor"
+		first, second := pendingICMP, secondICMP
+		if mode == models.ModeWebsite {
+			first, second = pendingHTTP, secondHTTP
+		}
+		// An announced shutdown, or pings already failing while the agent still reported, needs no extra confirmation.
+		confirmed := mode == models.ModeServer && (shutdown.Valid || previousProbeNote == agentCovers)
+		if status == "offline" && previous != "offline" && !confirmed {
+			if previous != "unknown" || previousProbeNote != second {
 				status = "unknown"
-				probeNote = pendingICMP
-				if previous == "unknown" && previousProbeNote == pendingICMP {
-					probeNote = secondICMP
+				probeNote = first
+				if previous == "unknown" && previousProbeNote == first {
+					probeNote = second
 				}
 				rtt = nil
 			}
@@ -237,7 +261,8 @@ func (p *Poller) recordObservation(dev models.Device, status string, rtt *float6
 				incidentID = int(id)
 				event = "DOWNTIME"
 			}
-		} else if status == "online" {
+		} else if status == "online" && !(shutdown.Valid && time.Since(shutdown.Time) < shutdownGrace) {
+			// A host answers pings for a while after announcing its shutdown; that is not a recovery.
 			res, e := tx.Exec(`UPDATE downtime_incidents SET resolved_at=CURRENT_TIMESTAMP,duration_seconds=MAX(0,CAST(strftime('%s','now')-strftime('%s',started_at) AS INTEGER)) WHERE device_id=? AND resolved_at IS NULL`, dev.ID)
 			if e != nil {
 				return e
@@ -303,7 +328,16 @@ func isDisallowedHostOrIP(hostStr string) bool {
 	return false
 }
 
-func checkWebsiteReachability(targetURL string, timeout time.Duration) (bool, float64, int, string) {
+type websiteResult struct {
+	Online             bool
+	LatencyMS          float64
+	Code               int
+	Proto              string
+	TLSExpiry          *time.Time
+	CertificateInvalid bool
+}
+
+func checkWebsiteReachability(targetURL string, timeout time.Duration) websiteResult {
 	urlStr := targetURL
 	if !strings.HasPrefix(urlStr, "http://") && !strings.HasPrefix(urlStr, "https://") {
 		urlStr = "https://" + urlStr
@@ -311,7 +345,7 @@ func checkWebsiteReachability(targetURL string, timeout time.Duration) (bool, fl
 
 	parsedURL, err := url.Parse(urlStr)
 	if err != nil || isDisallowedHostOrIP(parsedURL.Hostname()) {
-		return false, 0, 0, ""
+		return websiteResult{}
 	}
 
 	client := &http.Client{
@@ -320,6 +354,9 @@ func checkWebsiteReachability(targetURL string, timeout time.Duration) (bool, fl
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return fmt.Errorf("too many redirects")
+			}
+			if !strings.EqualFold(req.URL.Scheme, parsedURL.Scheme) || !strings.EqualFold(req.URL.Host, parsedURL.Host) || req.URL.User != nil {
+				return http.ErrUseLastResponse
 			}
 			if isDisallowedHostOrIP(req.URL.Hostname()) {
 				return fmt.Errorf("SSRF protection: redirect to link-local or cloud metadata address blocked")
@@ -331,17 +368,30 @@ func checkWebsiteReachability(targetURL string, timeout time.Duration) (bool, fl
 	start := time.Now()
 	resp, err := client.Get(urlStr)
 	if err != nil {
-		return false, 0, 0, ""
+		return websiteResult{CertificateInvalid: invalidCertificate(err)}
 	}
 	defer resp.Body.Close()
 
-	latencyMs := float64(time.Since(start).Microseconds()) / 1000.0
-	proto := "HTTP"
+	return evaluateWebsite(resp, time.Since(start))
+}
+
+func invalidCertificate(err error) bool {
+	var certErr *tls.CertificateVerificationError
+	return errors.As(err, &certErr)
+}
+
+func evaluateWebsite(resp *http.Response, elapsed time.Duration) websiteResult {
+	result := websiteResult{LatencyMS: float64(elapsed.Microseconds()) / 1000.0, Code: resp.StatusCode, Proto: "HTTP"}
 	if resp.TLS != nil {
-		proto = "HTTPS"
+		result.Proto = "HTTPS"
+		if len(resp.TLS.PeerCertificates) > 0 {
+			expiry := resp.TLS.PeerCertificates[0].NotAfter
+			result.TLSExpiry = &expiry
+		}
 	}
-	// Status < 500 means server is up (including 200 OK, 301/302 Redirect, 401/403 Auth)
-	return resp.StatusCode < 500, latencyMs, resp.StatusCode, proto
+	// Redirects and authentication prompts prove the site is up; a missing page does not.
+	result.Online = resp.StatusCode < 500 && resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusGone
+	return result
 }
 
 func (p *Poller) pollDeviceServices(deviceID int, ipAddress string) {
@@ -373,12 +423,12 @@ func (p *Poller) pollDeviceServices(deviceID int, ipAddress string) {
 		if p.serviceProbe != nil {
 			p.serviceProbe(s, ipAddress)
 		} else {
-			checkSingleService(s, ipAddress)
+			p.checkSingleService(s, ipAddress)
 		}
 	}
 }
 
-func checkSingleService(s models.ServiceMonitored, ip string) {
+func (p *Poller) checkSingleService(s models.ServiceMonitored, ip string) {
 	var allowed int
 	if database.DB.QueryRow(`SELECT COUNT(*) FROM services_monitored s JOIN devices d ON d.id=s.device_id WHERE s.id=? AND d.monitoring_mode='server' AND d.monitoring_profile NOT IN ('paused','maintenance') AND d.ip_address=?`, s.ID, ip).Scan(&allowed) != nil || allowed != 1 {
 		return
@@ -409,14 +459,9 @@ func checkSingleService(s models.ServiceMonitored, ip string) {
 			}
 			respTime = int(time.Since(startTime).Milliseconds())
 		}
+	default:
+		return // Never report a status for a check that was not executed.
 	}
 
-	_ = database.WithWriteLock(func() error {
-		_, _ = database.DB.Exec(`
-			UPDATE services_monitored 
-			SET status = $1, response_time_ms = $2, last_check_at = CURRENT_TIMESTAMP 
-			WHERE id = $3
-		`, serviceStatus, respTime, s.ID)
-		return nil
-	})
+	p.recordService(s, serviceStatus, respTime)
 }

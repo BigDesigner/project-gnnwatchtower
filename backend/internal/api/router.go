@@ -131,8 +131,16 @@ func SetupRouter(webFS fs.FS) *gin.Engine {
 	r.Use(CORSMiddleware())
 
 	api := r.Group("/api")
-	// Global 2MB payload ceiling for general API routes
-	api.Use(MaxBodySizeMiddleware(2 * 1024 * 1024))
+	// Global 2MB payload ceiling for general API routes. Nested limits only shrink, so the
+	// larger administrator-only backup ceiling is chosen here instead of on the route.
+	general, backupImport := MaxBodySizeMiddleware(2*1024*1024), MaxBodySizeMiddleware(50*1024*1024)
+	api.Use(func(c *gin.Context) {
+		if c.FullPath() == "/api/backup/import" {
+			backupImport(c)
+			return
+		}
+		general(c)
+	})
 	{
 		// Public Health, Auth & Agent Endpoints
 		api.GET("/health", func(c *gin.Context) {
@@ -153,55 +161,57 @@ func SetupRouter(webFS fs.FS) *gin.Engine {
 			})
 		})
 		api.POST("/auth/login", MaxBodySizeMiddleware(64*1024), Login)
-		api.POST("/agent/enroll", MaxBodySizeMiddleware(256*1024), AgentEnroll)
-		api.POST("/agent/report", MaxBodySizeMiddleware(1024*1024), AgentHeartbeat)
+		api.POST("/agent/enroll", ingestionGate(8, 20, 40, 5, 20), MaxBodySizeMiddleware(256*1024), AgentEnroll)
+		api.POST("/agent/report", ingestionGate(32, 200, 400, 50, 100), MaxBodySizeMiddleware(1024*1024), AgentHeartbeat)
 		api.GET("/agent/download/:platform", DownloadAgentBinary)
 		api.GET("/agent/signer-key", GetAgentSignerKey)
 
-		// Protected Routes (Authentication Required)
+		// Every signed-in account may read monitoring state and manage its own session.
 		protected := api.Group("")
-		protected.Use(AuthMiddleware())
+		protected.Use(AuthMiddleware(), AuditMiddleware())
 		{
 			protected.GET("/auth/me", GetCurrentUser)
 			protected.POST("/auth/logout", Logout)
 			protected.POST("/auth/change-password", ChangePassword)
 			protected.GET("/dashboard/stats", GetDashboardStats)
+			protected.GET("/devices", GetDevices)
+			protected.GET("/devices/:id/telemetry", GetDeviceTelemetry)
+			protected.GET("/system/gateway-health", GetGatewayHealth)
+			protected.GET("/incidents", GetIncidents)
+		}
 
+		// Changes, secrets, installers and backups require the administrator role.
+		admin := protected.Group("")
+		admin.Use(RequireAdmin())
+		{
 			// Fix R01: Protect installation scripts containing fleet enrollment keys
-			protected.GET("/agent/install/linux", GenerateLinuxAgentScript)
-			protected.GET("/agent/install/windows", GenerateWindowsAgentScript)
+			admin.GET("/agent/install/linux", GenerateLinuxAgentScript)
+			admin.GET("/agent/install/windows", GenerateWindowsAgentScript)
 
 			// Agent Remote Upgrade Orchestration
-			protected.POST("/agent/:id/upgrade", TriggerAgentUpgrade)
-			protected.POST("/agent/upgrade-all", TriggerAllAgentsUpgrade)
-			protected.GET("/agent/versions", GetAgentVersions)
+			admin.POST("/agent/:id/upgrade", TriggerAgentUpgrade)
+			admin.POST("/agent/upgrade-all", TriggerAllAgentsUpgrade)
+			admin.GET("/agent/versions", GetAgentVersions)
 
-			// Devices
-			protected.GET("/devices", GetDevices)
-			protected.POST("/devices", CreateDevice)
-			protected.PUT("/devices/:id", UpdateDevice)
-			protected.DELETE("/devices/:id", DeleteDevice)
-			protected.GET("/devices/:id/telemetry", GetDeviceTelemetry)
+			admin.POST("/devices", CreateDevice)
+			admin.PUT("/devices/:id", UpdateDevice)
+			admin.DELETE("/devices/:id", DeleteDevice)
+			admin.POST("/devices/:id/services", AddServiceToDevice)
+			admin.DELETE("/devices/:id/services/:serviceId", DeleteService)
+			admin.PUT("/incidents/:id/classify", ClassifyIncident)
 
-			// Gateway & Telemetry
-			protected.GET("/system/gateway-health", GetGatewayHealth)
+			admin.GET("/backup/export", ExportBackup)
+			admin.POST("/backup/import", ImportBackup)
 
-			// Device Services
-			protected.POST("/devices/:id/services", AddServiceToDevice)
-			protected.DELETE("/devices/:id/services/:serviceId", DeleteService)
+			admin.GET("/settings", GetSettings)
+			admin.PUT("/settings", UpdateSettings)
+			admin.POST("/settings/test-alert", TestAlert)
 
-			// Downtime Incidents
-			protected.GET("/incidents", GetIncidents)
-			protected.PUT("/incidents/:id/classify", ClassifyIncident)
-
-			// Backup & Restore (JSON Bundle)
-			protected.GET("/backup/export", ExportBackup)
-			protected.POST("/backup/import", MaxBodySizeMiddleware(50*1024*1024), ImportBackup)
-
-			// Settings
-			protected.GET("/settings", GetSettings)
-			protected.PUT("/settings", UpdateSettings)
-			protected.POST("/settings/test-alert", TestAlert)
+			admin.GET("/users", ListUsers)
+			admin.POST("/users", CreateUser)
+			admin.POST("/users/:id/reset-password", ResetUserPassword)
+			admin.DELETE("/users/:id", DeleteUser)
+			admin.GET("/activity", GetActivity)
 		}
 	}
 

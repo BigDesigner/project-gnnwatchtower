@@ -176,6 +176,26 @@ func migrateSchema(db *sql.DB) error {
 		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	);
 
+	-- Operator actions and monitoring alerts, shown to administrators
+	CREATE TABLE IF NOT EXISTS activity_log (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		actor TEXT NOT NULL,
+		action TEXT NOT NULL,
+		target TEXT NOT NULL DEFAULT '',
+		detail TEXT NOT NULL DEFAULT ''
+	);
+
+	-- Sustained threshold breaches per device metric
+	CREATE TABLE IF NOT EXISTS resource_alerts (
+		device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+		metric TEXT NOT NULL,
+		breached_at DATETIME NOT NULL,
+		last_breach_at DATETIME NOT NULL,
+		alerted INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (device_id, metric)
+	);
+
 	-- Default configuration values for MSP deployment
 	INSERT OR IGNORE INTO system_settings (key, value, description) VALUES
 	('client_company_name', 'Müşteri Altyapısı', 'Müşteri şirket adı'),
@@ -183,6 +203,10 @@ func migrateSchema(db *sql.DB) error {
 	('scan_interval_seconds', '15', 'Aktif cihazlar için genel izleme periyodu (saniye)'),
 	('server_port', '3800', 'GNNwatchtower web ve servis portu'),
 	('power_outage_threshold_count', '3', 'Toplu kesintide elektrik kesintisi varsayılacak eşik cihaz sayısı'),
+	('cpu_alert_threshold', '95', 'CPU uyarı eşiği (yüzde, 0 kapalı)'),
+	('ram_alert_threshold', '95', 'Bellek uyarı eşiği (yüzde, 0 kapalı)'),
+	('disk_alert_threshold', '90', 'Disk uyarı eşiği (yüzde, 0 kapalı)'),
+	('tls_warning_days', '14', 'Web sitesi sertifikası için uyarı günü (0 kapalı)'),
 	('telegram_bot_token', '', 'Telegram bildirim bot anahtarı'),
 	('telegram_chat_id', '', 'Telegram bildirim sohbet/kanal ID'),
 	('telegram_enabled', 'false', 'Telegram bildirimleri aktif mi'),
@@ -193,7 +217,7 @@ func migrateSchema(db *sql.DB) error {
 	('brevo_sender_name', 'GNNwatchtower Altyapı Bildirimi', 'Brevo gönderici adı'),
 	('brevo_recipient_email', '', 'Bildirimlerin gönderileceği e-posta adresi'),
 	('brevo_enabled', 'false', 'E-posta bildirimleri aktif mi'),
-	('agent_latest_version', '0.4.17', 'En son derlenmiş resmi GNNwatchtower ajan sürümü'),
+	('agent_latest_version', '0.4.18', 'En son derlenmiş resmi GNNwatchtower ajan sürümü'),
 	('agent_sha256_windows', '', 'Windows ajan ikili dosyasının resmi SHA256 özeti'),
 	('agent_sha256_linux', '', 'Linux ajan ikili dosyasının resmi SHA256 özeti');
 	`
@@ -214,6 +238,9 @@ func migrateSchema(db *sql.DB) error {
 	_, _ = db.Exec("ALTER TABLE devices ADD COLUMN agent_last_upgrade_at DATETIME")
 	_, _ = db.Exec("ALTER TABLE devices ADD COLUMN machine_uuid TEXT DEFAULT ''")
 	_, _ = db.Exec("ALTER TABLE users ADD COLUMN must_change_password INTEGER DEFAULT 0")
+
+	_, _ = db.Exec("ALTER TABLE services_monitored ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0")
+	_, _ = db.Exec("ALTER TABLE services_monitored ADD COLUMN alerted INTEGER NOT NULL DEFAULT 0")
 
 	if err := migrateMonitoring(db); err != nil {
 		return err

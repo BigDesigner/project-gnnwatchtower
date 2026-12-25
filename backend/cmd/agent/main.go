@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -36,25 +35,20 @@ type ServerHeartbeatResponse struct {
 }
 
 type AgentReportPayload struct {
-	Token          string  `json:"token"`
-	Hostname       string  `json:"hostname"`
-	LocalIP        string  `json:"local_ip"`
-	MACAddress     string  `json:"mac_address,omitempty"`
-	OSName         string  `json:"os_name"`
-	OSVersion      string  `json:"os_version"`
-	Architecture   string  `json:"arch,omitempty"`
-	AgentVersion   string  `json:"agent_version,omitempty"`
-	MachineUUID    string  `json:"machine_uuid,omitempty"`
-	UpgradeStatus  string  `json:"upgrade_status,omitempty"`
-	UpgradeError   string  `json:"upgrade_error,omitempty"`
-	CPUUsagePct    float64 `json:"cpu_usage_pct"`
-	RAMUsagePct    float64 `json:"ram_usage_pct"`
-	DiskUsagePct   float64 `json:"disk_usage_pct"`
-	NetRxKBps      float64 `json:"net_rx_kbps"`
-	NetTxKBps      float64 `json:"net_tx_kbps"`
-	TempCelsius    float64 `json:"temp_celsius"`
-	IsShuttingDown bool    `json:"is_shutting_down"`
-	ShutdownReason string  `json:"shutdown_reason"`
+	Token         string `json:"token"`
+	Hostname      string `json:"hostname"`
+	LocalIP       string `json:"local_ip"`
+	MACAddress    string `json:"mac_address,omitempty"`
+	OSName        string `json:"os_name"`
+	OSVersion     string `json:"os_version"`
+	Architecture  string `json:"arch,omitempty"`
+	AgentVersion  string `json:"agent_version,omitempty"`
+	MachineUUID   string `json:"machine_uuid,omitempty"`
+	UpgradeStatus string `json:"upgrade_status,omitempty"`
+	UpgradeError  string `json:"upgrade_error,omitempty"`
+	systemMetrics
+	IsShuttingDown bool   `json:"is_shutting_down"`
+	ShutdownReason string `json:"shutdown_reason"`
 }
 
 var (
@@ -267,7 +261,7 @@ func autoEnroll(serverURL, enrollKey string) (string, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 		return "", fmt.Errorf("sunucu kaydi onaylamadi (Status %d): %s", resp.StatusCode, string(body))
 	}
 
@@ -276,7 +270,7 @@ func autoEnroll(serverURL, enrollKey string) (string, error) {
 		Token           string `json:"token"`
 		UpdatePublicKey string `json:"update_public_key"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&enrollResp); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&enrollResp); err != nil {
 		return "", fmt.Errorf("kayit cevabi cozumlenemedi: %w", err)
 	}
 
@@ -474,7 +468,6 @@ func sendHeartbeat(serverURL, token, hostname string) (*ServerHeartbeatResponse,
 	if token == "" {
 		token = loadAgentKey()
 	}
-	cpuPct, ramPct, diskPct, netRx, netTx, temp := getSystemMetrics()
 
 	upgradeMu.Lock()
 	upgStat := lastUpgradeStat
@@ -493,12 +486,7 @@ func sendHeartbeat(serverURL, token, hostname string) (*ServerHeartbeatResponse,
 		MachineUUID:    getMachineUUID(),
 		UpgradeStatus:  upgStat,
 		UpgradeError:   upgErr,
-		CPUUsagePct:    math.Round(cpuPct*10) / 10,
-		RAMUsagePct:    math.Round(ramPct*10) / 10,
-		DiskUsagePct:   math.Round(diskPct*10) / 10,
-		NetRxKBps:      math.Round(netRx*10) / 10,
-		NetTxKBps:      math.Round(netTx*10) / 10,
-		TempCelsius:    math.Round(temp*10) / 10,
+		systemMetrics:  getSystemMetrics(),
 		IsShuttingDown: false,
 	}
 
@@ -527,7 +515,7 @@ func sendHeartbeat(serverURL, token, hostname string) (*ServerHeartbeatResponse,
 
 	if res.StatusCode == http.StatusOK {
 		var sResp ServerHeartbeatResponse
-		if err := json.NewDecoder(res.Body).Decode(&sResp); err == nil {
+		if err := json.NewDecoder(io.LimitReader(res.Body, 64*1024)).Decode(&sResp); err == nil {
 			logToFile(fmt.Sprintf("[OK] Heartbeat iletildi (HTTP 200 OK) -> Hedef: %s", serverURL))
 			upgradeMu.Lock()
 			if lastUpgradeStat == "success" {
@@ -743,6 +731,11 @@ func performUpgrade(serverURL, token, targetVer, downloadURL, expectedSHA256, si
 		return
 	}
 
+	const maxUpdateBytes int64 = 128 * 1024 * 1024
+	if resp.ContentLength > maxUpdateBytes {
+		setUpgradeState("failed", "Güncelleme dosyası izin verilen boyutu aşıyor")
+		return
+	}
 	out, err := os.Create(tmpFile)
 	if err != nil {
 		setUpgradeState("failed", fmt.Sprintf("Cannot create file: %v", err))
@@ -753,8 +746,15 @@ func performUpgrade(serverURL, token, targetVer, downloadURL, expectedSHA256, si
 
 	hasher := sha256.New()
 	writer := io.MultiWriter(out, hasher)
-	_, err = io.Copy(writer, resp.Body)
-	out.Close()
+	written, copyErr := io.Copy(writer, io.LimitReader(resp.Body, maxUpdateBytes+1))
+	closeErr := out.Close()
+	err = copyErr
+	if err == nil {
+		err = closeErr
+	}
+	if written > maxUpdateBytes {
+		err = fmt.Errorf("update exceeds 128 MiB maximum")
+	}
 
 	if err != nil {
 		_ = os.Remove(tmpFile)
@@ -865,7 +865,7 @@ func fetchSignerKeyFromServer(serverURL string) string {
 	var data struct {
 		PublicKey string `json:"public_key"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&data); err != nil {
 		return ""
 	}
 	return strings.TrimSpace(data.PublicKey)

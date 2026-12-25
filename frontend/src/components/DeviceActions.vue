@@ -1,4 +1,7 @@
 <script setup>
+import { inject } from "vue";
+
+const isAdmin = inject("isAdmin");
 defineProps({ device: Object });
 defineEmits(["edit", "delete", "profile", "incidents"]);
 </script>
@@ -7,6 +10,7 @@ defineEmits(["edit", "delete", "profile", "incidents"]);
   <div class="flex items-center gap-1">
     <!-- Edit -->
     <button 
+      v-if="isAdmin"
       @click.stop="$emit('edit', device)" 
       class="p-1 rounded text-txt-muted hover:text-txt-primary hover:bg-[#1d2432] transition-colors"
       :title="device.name + ' yapılandırmasını düzenle'"
@@ -27,6 +31,7 @@ defineEmits(["edit", "delete", "profile", "incidents"]);
 
     <!-- Maintenance / Profile Toggle -->
     <button 
+      v-if="isAdmin"
       @click.stop="$emit('profile', device)" 
       class="p-1 rounded text-txt-muted hover:text-blue-400 hover:bg-[#1d2432] transition-colors"
       :title="['paused','maintenance'].includes(device.monitoring_profile) ? 'İzlemeyi tekrar başlat' : 'Planlı bakıma al'"
@@ -39,6 +44,7 @@ defineEmits(["edit", "delete", "profile", "incidents"]);
 
     <!-- Delete -->
     <button 
+      v-if="isAdmin"
       @click.stop="$emit('delete', device)" 
       class="p-1 rounded text-txt-muted hover:text-rose-400 hover:bg-rose-950/30 transition-colors"
       :title="device.name + ' kaydını sil'"

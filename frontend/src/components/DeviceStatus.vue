@@ -47,5 +47,6 @@ const dotClass = computed(() => {
   >
     <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="dotClass"></span>
     <span>{{ label }}</span>
+    <span v-if="device.agent_silent && state === 'online'" class="text-amber-400" title="Sunucu yanıt veriyor ancak ajan rapor göndermiyor">· Ajan sessiz</span>
   </span>
 </template>

@@ -167,6 +167,7 @@ func Login(c *gin.Context) {
 			uAtt.lockedUntil = time.Now().Add(5 * time.Minute)
 		}
 		attemptsMu.Unlock()
+		recordFailedLogin(ip)
 
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Hatalı kullanıcı adı veya şifre"})
 		return
@@ -224,6 +225,7 @@ func Login(c *gin.Context) {
 		ExpiresAt:          time.Now().Add(7 * 24 * time.Hour), // 7 days session
 	}
 	sessionsMu.Unlock()
+	database.LogActivity(input.Username, "Oturum açıldı", ip, "")
 
 	c.JSON(http.StatusOK, gin.H{
 		"token":                token,

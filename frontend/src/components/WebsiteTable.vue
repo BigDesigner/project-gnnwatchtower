@@ -8,6 +8,7 @@
           <th class="py-3 px-4">Hedef URL</th>
           <th class="py-3 px-3 text-center">HTTP Durumu</th>
           <th class="py-3 px-3 text-right">Yanıt Süresi</th>
+          <th class="py-3 px-3 text-center">SSL Bitişi</th>
           <th class="py-3 px-3 text-center">Kontrol Aralığı</th>
           <th class="py-3 px-4 text-center">Durum</th>
           <th class="py-3 px-4 text-right">Son Kontrol</th>
@@ -80,6 +81,14 @@
             <span v-else class="text-txt-muted">—</span>
           </td>
 
+          <!-- SSL Bitişi -->
+          <td class="py-3 px-3 text-center font-mono text-[11px]">
+            <span v-if="d.tls_expires_at" :class="tlsClass(d)" :title="'Bitiş: ' + dateTime(d.tls_expires_at)">
+              {{ daysUntil(d.tls_expires_at, now) < 0 ? 'Süresi doldu' : daysUntil(d.tls_expires_at, now) + ' gün' }}
+            </span>
+            <span v-else class="text-txt-muted">—</span>
+          </td>
+
           <!-- Kontrol Aralığı -->
           <td class="py-3 px-3 text-center font-mono text-txt-muted">
             {{ d.check_interval_seconds || 15 }}s
@@ -114,12 +123,17 @@
 <script setup>
 import DeviceStatus from "./DeviceStatus.vue";
 import DeviceActions from "./DeviceActions.vue";
-import { dateTime, observation } from "../devicePolicy";
+import { dateTime, daysUntil, observation } from "../devicePolicy";
 
-defineProps({ 
+const props = defineProps({ 
   now: Number, 
   devices: { type: Array, default: () => [] } 
 });
+
+function tlsClass(d) {
+  const days = daysUntil(d.tls_expires_at, props.now);
+  return days <= 3 ? "text-rose-400" : days <= 14 ? "text-amber-400" : "text-txt-secondary";
+}
 
 defineEmits(["edit", "delete", "profile", "incidents"]);
 </script>

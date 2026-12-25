@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: 0
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - run: go vet ./...
+      # The appliance runs on Linux only; Windows runs the agent.
+      - if: runner.os == 'Linux'
+        run: go test ./...
+      - if: runner.os == 'Windows'
+        run: go test ./cmd/agent ./internal/version
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: for f in *.sh scripts/*.sh; do bash -n "$f"; done
+      - name: Version copies match VERSION
+        run: |
+          v=$(cat VERSION)
+          for f in README.md frontend/package.json frontend/package-lock.json frontend/src/version.js frontend/vite.config.js \
+            backend/internal/version/version.go backend/internal/database/db.go backend/cmd/agent/agent.manifest backend/cmd/agent/versioninfo.rc; do
+            grep -qF "$v" "$f" || { echo "$f does not contain $v"; exit 1; }
+          done

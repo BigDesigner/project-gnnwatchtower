@@ -12,8 +12,11 @@ if ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
     command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 || { echo "[HATA] MinGW GCC kurulumu dogrulanamadi."; return 1; }
 fi
 if command -v go >/dev/null 2>&1; then
-    GO_MINOR=$(go version | sed -n 's/.*go1\.\([0-9]*\).*/\1/p')
-    if [ -n "$GO_MINOR" ] && [ "$GO_MINOR" -ge 22 ]; then return 0; fi
+    GO_VERSION=$(go version | sed -n 's/.*go\([0-9][0-9.]*\).*/\1/p')
+    IFS=. read -r GO_MAJOR GO_MINOR GO_PATCH <<< "$GO_VERSION"
+    if [[ "${GO_MAJOR:-}" =~ ^[0-9]+$ && "${GO_MINOR:-}" =~ ^[0-9]+$ && "${GO_PATCH:-0}" =~ ^[0-9]+$ ]]; then
+        if (( GO_MAJOR > 1 || (GO_MAJOR == 1 && (GO_MINOR > 26 || (GO_MINOR == 26 && ${GO_PATCH:-0} >= 11))) )); then return 0; fi
+    fi
 fi
 command -v python3 >/dev/null 2>&1 || { apt-get update -qq; apt-get install -y -qq python3; }
 command -v curl >/dev/null 2>&1 || { apt-get update -qq; apt-get install -y -qq curl; }

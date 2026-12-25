@@ -88,7 +88,7 @@
       </div>
 
       <!-- Section: YÖNETİM -->
-      <div class="flex flex-col gap-1">
+      <div v-if="isAdmin" class="flex flex-col gap-1">
         <span class="px-2.5 text-[10px] font-semibold text-txt-muted uppercase tracking-wider">Yönetim</span>
         <nav class="flex flex-col gap-0.5 mt-1 text-xs">
           <!-- Yedekleme Merkezi -->
@@ -99,6 +99,24 @@
           >
             <span class="material-symbols-outlined text-[17px]" :class="currentView === 'backups' ? 'text-blue-400' : 'text-txt-muted group-hover:text-txt-primary'">settings_backup_restore</span>
             <span>Yedekleme Merkezi</span>
+          </button>
+
+          <button 
+            @click="$emit('select-view', 'users')"
+            :class="currentView === 'users' ? 'bg-[#141820] text-white font-medium border border-[#232936]' : 'text-txt-secondary hover:text-txt-primary hover:bg-[#141820] border border-transparent'"
+            class="flex items-center gap-2.5 px-2.5 py-2 rounded-md transition-colors text-left group"
+          >
+            <span class="material-symbols-outlined text-[17px]" :class="currentView === 'users' ? 'text-blue-400' : 'text-txt-muted group-hover:text-txt-primary'">group</span>
+            <span>Kullanıcılar</span>
+          </button>
+
+          <button 
+            @click="$emit('select-view', 'activity')"
+            :class="currentView === 'activity' ? 'bg-[#141820] text-white font-medium border border-[#232936]' : 'text-txt-secondary hover:text-txt-primary hover:bg-[#141820] border border-transparent'"
+            class="flex items-center gap-2.5 px-2.5 py-2 rounded-md transition-colors text-left group"
+          >
+            <span class="material-symbols-outlined text-[17px]" :class="currentView === 'activity' ? 'text-blue-400' : 'text-txt-muted group-hover:text-txt-primary'">receipt_long</span>
+            <span>İşlem Kayıtları</span>
           </button>
 
           <!-- Sistem Ayarları -->
@@ -140,6 +158,10 @@
 </template>
 
 <script setup>
+import { inject } from 'vue'
+
+const isAdmin = inject('isAdmin')
+
 defineProps({
   currentView: {
     type: String,
